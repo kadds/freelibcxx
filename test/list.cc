@@ -124,3 +124,29 @@ TEST_CASE("object list", "list")
     list.insert(go_iterator(list.begin(), 1), 2, 3);
     REQUIRE(list.at(1) == Int(2, 3));
 }
+
+TEST_CASE("insert before rend pushes front", "list")
+{
+    linked_list<int> list(&LibAllocatorV, {1, 2, 3});
+    auto it = list.insert(list.rend(), 0);
+    REQUIRE(list.size() == 4);
+    REQUIRE(list.at(0) == 0);
+    REQUIRE(*it == 0);
+    REQUIRE(list.at(1) == 1);
+    REQUIRE(list.at(3) == 3);
+}
+
+TEST_CASE("pop_front and push_back keep the sentinel valid", "list")
+{
+    linked_list<int> list(&LibAllocatorV);
+    for (int i = 0; i < 3; i++)
+        list.push_back(i);
+    for (int i = 0; i < 3; i++)
+        REQUIRE(list.pop_front() == i);
+    REQUIRE(list.empty());
+
+    list.push_back(3);
+    REQUIRE(list.size() == 1);
+    REQUIRE(list.front() == 3);
+    REQUIRE(list.back() == 3);
+}

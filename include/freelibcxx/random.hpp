@@ -1,4 +1,5 @@
 #pragma once
+#include "freelibcxx/assert.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -20,11 +21,12 @@ template <typename E> class random_generator
     // [min, max)
     template <typename T> inline T gen_range(T min, T max)
     {
-        if (max <= min)
+        CXXASSERT(max > min);
+        if (max <= min) [[unlikely]]
         {
-            // TODO: throw Exception ?
+            return min;
         }
-        return operator()() % (max - min) + min;
+        return static_cast<T>(min + static_cast<T>(operator()() % static_cast<size_t>(max - min)));
     }
 
     size_t operator()() { return engine_(); }
@@ -33,32 +35,33 @@ template <typename E> class random_generator
     E &engine_;
 };
 
-// output 32bits
+// 32-bit output Mersenne Twister (MT19937).
 class mt19937_random_engine
 {
     static constexpr uint32_t A = 0x9908B0DF;
     static constexpr uint32_t M = 397;
-    static constexpr uint32_t W = 32;
     static constexpr int N = 624;
     static constexpr uint32_t R = 31;
 
   public:
     mt19937_random_engine(uint64_t seed)
-        : index_(0)
+        : index_(N)
     {
         init(seed);
     }
 
     uint64_t operator()();
 
-    uint64_t pick() const { return state_[index_]; };
+    /// Return the current state word without advancing.  Safe even when the
+    /// engine is ready to twist: index_ may be N, which used to read one past
+    /// the end of state_.
+    uint64_t pick() const { return state_[index_ < N ? index_ : 0]; }
 
   private:
     constexpr void init(uint64_t seed);
 
     uint32_t index_;
     uint32_t state_[N];
-    static mt19937_random_engine global_;
 };
 
 // output 32bits
@@ -70,11 +73,10 @@ class linear_random_engine
     void update_seed(uint64_t seed);
     uint64_t operator()();
 
-    uint64_t pick() const { return seed_; };
+    uint64_t pick() const { return seed_; }
 
   private:
     uint64_t seed_;
-    static linear_random_engine global_;
 };
 
 inline constexpr void mt19937_random_engine::init(uint64_t seed)
@@ -91,11 +93,11 @@ inline uint64_t mt19937_random_engine::operator()()
 {
     if (index_ >= N)
     {
-        for (int i = 0; i < N - 1; i++)
+        for (int i = 0; i < N; i++)
         {
             uint32_t x = (state_[i] & 0x8000'0000) | (state_[(i + 1) % N] & 0x7FFF'FFFF);
             uint32_t xa = x >> 1;
-            if ((x % 2) != 0)
+            if ((x & 1) != 0)
             {
                 xa ^= A;
             }
@@ -105,7 +107,11 @@ inline uint64_t mt19937_random_engine::operator()()
     }
     uint32_t y = state_[index_];
     index_++;
-    return y ^ y >> 11;
+    y ^= y >> 11;
+    y ^= (y << 7) & 0x9D2C5680;
+    y ^= (y << 15) & 0xEFC60000;
+    y ^= y >> 18;
+    return y;
 }
 
 inline void linear_random_engine::update_seed(uint64_t seed) { seed_ = detail::xor_64bits(seed); }

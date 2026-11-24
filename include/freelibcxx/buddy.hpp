@@ -68,13 +68,21 @@ class buddy
     count_t total_pages() const { return pages_; }
 
   private:
+    // Keep this trivial so the instrumented allocator returns it in registers, not through a stack temporary.
+    struct split_result
+    {
+        index_t first;
+        index_t second;
+    };
+    static_assert(std::is_trivially_copyable_v<split_result>);
+
     // return last page index
     void init_orders(index_t beg, index_t end, int order);
 
     void merge(int order, size_t max_merge_times_for_each_of_level = std::numeric_limits<size_t>::max());
     void lazy_merge(int order) { merge(order, 1); }
 
-    tuple<index_t, index_t> split(index_t index);
+    split_result split(index_t index);
 
     void detach_page_from_list(index_t index);
     void attach_page_to_list(index_t index, int order);
@@ -304,7 +312,8 @@ void buddy<OPERATOR, MAXORDER, INDEX>::detach_page_from_list(index_t index)
 }
 
 template <typename OPERATOR, int MAXORDER, typename INDEX>
-requires detail::buddy_operator<OPERATOR, INDEX> tuple<INDEX, INDEX>
+requires detail::buddy_operator<OPERATOR, INDEX>
+typename buddy<OPERATOR, MAXORDER, INDEX>::split_result
 buddy<OPERATOR, MAXORDER, INDEX>::split(index_t index)
 {
     const auto [prev, next, order, used, merged] = oper_.get(index);
@@ -341,12 +350,16 @@ buddy<OPERATOR, MAXORDER, INDEX>::split(index_t index)
 
     orders_[next_order] = index;
 
-    return make_tuple(index, second);
+    return {index, second};
 }
 
 template <typename OPERATOR, int MAXORDER, typename INDEX>
 requires detail::buddy_operator<OPERATOR, INDEX> optional<INDEX> buddy<OPERATOR, MAXORDER, INDEX>::alloc(count_t pages)
 {
+    if (pages == 0) [[unlikely]]
+    {
+        return nullopt;
+    }
     pages = next_pow_of_2(pages);
     const int order = __builtin_ffsl(pages) - 1;
 

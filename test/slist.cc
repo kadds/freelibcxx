@@ -115,3 +115,25 @@ TEST_CASE("object slist", "slist")
     list.insert_after(go_iterator(list.begin(), 1), 2, 3);
     REQUIRE(list.at(2) == Int(2, 3));
 }
+
+TEST_CASE("insert_after(end) is rejected", "slist")
+{
+    singly_linked_list<int> list(&LibAllocatorV, {1, 2, 3});
+    auto result = list.insert_after(list.end(), 4);
+    REQUIRE(result == list.end());
+    REQUIRE(list.size() == 3);
+    size_t count = 0;
+    for (auto value : list)
+    {
+        (void)value;
+        count++;
+    }
+    REQUIRE(count == 3);
+}
+
+TEST_CASE("at validates its index", "slist")
+{
+    singly_linked_list<int> list(&LibAllocatorV, {1, 2, 3});
+    REQUIRE(list.at(2) == 3);
+    REQUIRE_THROWS_AS(list.at(3), std::runtime_error);
+}

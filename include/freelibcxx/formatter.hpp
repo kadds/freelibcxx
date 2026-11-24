@@ -22,9 +22,6 @@ optional<int> uint2str(span<char> buffer, unsigned int val, int base = 10);
 optional<int> int642str(span<char> buffer, int64_t val, int base = 10);
 optional<int> uint642str(span<char> buffer, uint64_t val, int base = 10);
 
-optional<int> double2str(span<char> buffer, double val, int precision);
-optional<double> str2double(const char *ptr, char **end);
-
 static inline bool is_valid_char(char ch)
 {
     return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
@@ -35,7 +32,7 @@ inline optional<int> str2int(span<const char> in, int base)
     auto result = str2int64(in, base);
     if (result.has_value())
     {
-        int64_t value = result.value();
+        int64_t value = *result;
         if (in_range_of_type<int>(value))
         {
             return static_cast<int>(value);
@@ -49,7 +46,7 @@ inline optional<unsigned int> str2uint(span<const char> in, int base)
     auto result = str2int64(in, base);
     if (result.has_value())
     {
-        uint64_t value = result.value();
+        uint64_t value = *result;
         if (in_range_of_type<unsigned int>(value))
         {
             return static_cast<unsigned int>(value);
@@ -63,6 +60,7 @@ inline optional<int64_t> str2int64(span<const char> in, int base)
     CXXASSERT(base >= 2 && base <= 32);
     int64_t result = 0;
     int fac = 1;
+    bool has_digit = false;
     auto ptr = in.get();
     auto size = in.size();
     if (size == 0)
@@ -75,7 +73,13 @@ inline optional<int64_t> str2int64(span<const char> in, int base)
         char c = *ptr;
         if (c >= '0' && c <= '9')
         {
-            num = num * base - (c - '0');
+            const int digit = c - '0';
+            if (digit >= base)
+            {
+                return nullopt;
+            }
+            num = num * base - digit;
+            has_digit = true;
         }
         else
         {
@@ -103,6 +107,7 @@ inline optional<int64_t> str2int64(span<const char> in, int base)
                     return nullopt;
                 }
                 num = num * base - (index + 10);
+                has_digit = true;
             }
         }
         if (num > result)
@@ -110,6 +115,10 @@ inline optional<int64_t> str2int64(span<const char> in, int base)
             return nullopt;
         }
         result = num;
+    }
+    if (!has_digit)
+    {
+        return nullopt;
     }
     if (fac == 1)
     {
@@ -139,7 +148,12 @@ inline optional<uint64_t> str2uint64(span<const char> in, int base)
         char c = *ptr;
         if (c >= '0' && c <= '9')
         {
-            num = num * base + (c - '0');
+            const int digit = c - '0';
+            if (digit >= base)
+            {
+                return nullopt;
+            }
+            num = num * base + digit;
         }
         else
         {
@@ -170,47 +184,34 @@ inline optional<int> uint2str(span<char> buffer, unsigned int val, int base) { r
 inline optional<int> int642str(span<char> buffer, int64_t val, int base)
 {
     CXXASSERT(base >= 2 && base <= 32);
-    int offset = 0;
-    int size = buffer.size();
+    const int size = static_cast<int>(buffer.size());
     if (size == 0)
     {
         return nullopt;
     }
     char *ptr = buffer.get();
-    int64_t old_val = val;
+    const bool negative = val < 0;
+    uint64_t magnitude = negative ? (uint64_t{0} - static_cast<uint64_t>(val)) : static_cast<uint64_t>(val);
+    int offset = 0;
 
     do
     {
-        int rest = val % base;
-        val /= base;
-        if (rest < 0)
-        {
-            rest = -rest;
-        }
-        if (rest < 10)
-        {
-            ptr[offset] = '0' + rest;
-        }
-        else
-        {
-            ptr[offset] = 'a' + rest - 10;
-        }
-
-        offset++;
+        const int rest = static_cast<int>(magnitude % static_cast<uint64_t>(base));
+        magnitude /= static_cast<uint64_t>(base);
         if (offset >= size)
         {
             return nullopt;
         }
-    } while (val != 0);
+        ptr[offset++] = rest < 10 ? static_cast<char>('0' + rest) : static_cast<char>('a' + rest - 10);
+    } while (magnitude != 0);
 
-    if (old_val < 0)
+    if (negative)
     {
-        ptr[offset] = '-';
-        offset++;
         if (offset >= size)
         {
             return nullopt;
         }
+        ptr[offset++] = '-';
     }
 
     reverse(ptr, ptr + offset);
@@ -220,37 +221,26 @@ inline optional<int> int642str(span<char> buffer, int64_t val, int base)
 inline optional<int> uint642str(span<char> buffer, uint64_t val, int base)
 {
     CXXASSERT(base >= 2 && base <= 32);
-    int offset = 0;
-    int size = buffer.size();
-    char *ptr = buffer.get();
+    const int size = static_cast<int>(buffer.size());
     if (size == 0)
     {
         return nullopt;
     }
+    char *ptr = buffer.get();
+    int offset = 0;
 
     do
     {
-        int rest = val % base;
-        val /= base;
-        if (rest < 10)
-        {
-            ptr[offset] = '0' + rest;
-        }
-        else
-        {
-            ptr[offset] = 'a' + rest - 10;
-        }
-
-        offset++;
+        const int rest = static_cast<int>(val % static_cast<uint64_t>(base));
+        val /= static_cast<uint64_t>(base);
         if (offset >= size)
         {
             return nullopt;
         }
+        ptr[offset++] = rest < 10 ? static_cast<char>('0' + rest) : static_cast<char>('a' + rest - 10);
     } while (val != 0);
 
-    // reverse
     reverse(ptr, ptr + offset);
-
     return offset;
 }
 
@@ -412,23 +402,35 @@ template <typename T> void append_integer(writer &output, T value, char spec, si
     using unsigned_type = std::make_unsigned_t<value_type>;
     constexpr bool signed_value = std::is_signed_v<value_type>;
     const int base = spec == 'x' || spec == 'X' ? 16 : 10;
-    char buffer[sizeof(uint64_t) * 2 + 2]{};
+    // 20 decimal digits + sign; uint64_t in base 2 would need more, but only
+    // decimal (10) and hexadecimal (16) specifiers are accepted.
+    char buffer[24]{};
     size_t length = 0;
+    bool negative = false;
 
     if constexpr (signed_value)
     {
         if (base == 10)
-            length = static_cast<size_t>(
-                int642str(span<char>(buffer, sizeof(buffer)), static_cast<int64_t>(value), base).value_or(0));
+        {
+            const value_type v = static_cast<value_type>(value);
+            negative = v < 0;
+            const uint64_t magnitude =
+                negative ? (uint64_t{0} - static_cast<uint64_t>(static_cast<int64_t>(v))) : static_cast<uint64_t>(v);
+            length = static_cast<size_t>(uint642str(span<char>(buffer, sizeof(buffer)), magnitude, 10).value_or(0));
+        }
         else
+        {
             length = static_cast<size_t>(uint642str(span<char>(buffer, sizeof(buffer)),
                                                     static_cast<uint64_t>(static_cast<unsigned_type>(value)), base)
                                              .value_or(0));
+        }
     }
     else
+    {
         length = static_cast<size_t>(uint642str(span<char>(buffer, sizeof(buffer)),
                                                 static_cast<uint64_t>(static_cast<unsigned_type>(value)), base)
                                          .value_or(0));
+    }
 
     if (spec == 'X')
     {
@@ -439,7 +441,10 @@ template <typename T> void append_integer(writer &output, T value, char spec, si
         }
     }
 
-    for (size_t i = length; i < width; i++)
+    const size_t total = length + (negative ? 1 : 0);
+    if (negative)
+        output.put('-');
+    for (size_t i = total; i < width; i++)
         output.put('0');
     output.put(buffer, length);
 }

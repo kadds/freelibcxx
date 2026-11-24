@@ -172,3 +172,74 @@ TEST_CASE("object vector", "vector")
         REQUIRE(vec[1] == const_string_view(s, 27));
     }
 }
+
+TEST_CASE("insert at end keeps the last element", "vector")
+{
+    vector<Int> vec(&LibAllocatorV);
+    vec.push_back(1);
+    vec.push_back(2);
+    vec.insert(vec.end(), 3);
+    REQUIRE(vec.size() == 3);
+    REQUIRE(vec[0] == Int(1));
+    REQUIRE(vec[1] == Int(2));
+    REQUIRE(vec[2] == Int(3));
+
+    vector<string> strings(&LibAllocatorV);
+    strings.push_back(&LibAllocatorV, "alpha");
+    strings.push_back(&LibAllocatorV, "beta");
+    strings.insert(strings.end(), string(&LibAllocatorV, "gamma"));
+    REQUIRE(strings.size() == 3);
+    REQUIRE(strings[1] == "beta");
+    REQUIRE(strings[2] == "gamma");
+}
+
+TEST_CASE("remove_n_at destroys the right tails", "vector")
+{
+    // Int's move assignment is not noexcept, so remove_n_at uses the copy
+    // path.  The old implementation destroyed the same tail object n times.
+    vector<Int> vec(&LibAllocatorV, {0, 1, 2, 3, 4});
+    vec.remove_n_at(1, 2);
+    REQUIRE(vec.size() == 3);
+    REQUIRE(vec[0] == Int(0));
+    REQUIRE(vec[1] == Int(3));
+    REQUIRE(vec[2] == Int(4));
+}
+
+TEST_CASE("shrink never drops live elements", "vector")
+{
+    vector<Int> vec(&LibAllocatorV);
+    for (int i = 0; i < 10; i++)
+        vec.push_back(i);
+
+    vec.shrink(1); // smaller than size(): ignored
+    REQUIRE(vec.size() == 10);
+    REQUIRE(vec[9] == Int(9));
+
+    vec.shrink(vec.size()); // exact size still shrinks the capacity
+    REQUIRE(vec.size() == 10);
+    REQUIRE(vec.capacity() == 10);
+}
+
+TEST_CASE("remove an iterator range", "vector")
+{
+    vector<int> vec(&LibAllocatorV, {1, 2, 3, 4, 5});
+    auto next = vec.remove(vec.begin() + 1, vec.begin() + 3);
+    REQUIRE(vec.size() == 3);
+    REQUIRE(vec[0] == 1);
+    REQUIRE(vec[1] == 4);
+    REQUIRE(vec[2] == 5);
+    REQUIRE(*next == 4);
+}
+
+TEST_CASE("allocation failure leaves the vector usable", "vector")
+{
+    NullAllocator allocator;
+    vector<int> vec(&allocator);
+    auto invalid = vec.push_back(1);
+    REQUIRE(vec.size() == 0);
+    REQUIRE(invalid == vec.end());
+
+    vector<Int> objects(&allocator, {1, 2, 3});
+    REQUIRE(objects.size() == 0);
+    REQUIRE(objects.empty());
+}

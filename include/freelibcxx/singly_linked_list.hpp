@@ -15,11 +15,11 @@ template <typename E> class singly_linked_list
   private:
     template <typename N, typename K> struct value_fn
     {
-        K operator()(N val) { return &val->element; }
+        K operator()(N val) const { return &val->element; }
     };
     template <typename N> struct next_fn
     {
-        N operator()(N val) { return val->next; }
+        N operator()(N val) const { return val->next; }
     };
 
     using NE = list_node *;
@@ -89,6 +89,10 @@ template <typename E> class singly_linked_list
     template <typename... Args> iterator push_front(Args &&...args)
     {
         list_node *node = allocator_->New<list_node>(std::forward<Args>(args)...);
+        if (node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         node->next = head_->next;
         head_->next = node;
         count_++;
@@ -109,9 +113,13 @@ template <typename E> class singly_linked_list
 
     size_t size() const { return count_; }
 
-    iterator begin() const { return iterator(head_->next); }
+    iterator begin() { return iterator(head_->next); }
 
-    iterator end() const { return iterator((list_node *)tail_); }
+    iterator end() { return iterator((list_node *)tail_); }
+
+    const_iterator begin() const { return const_iterator(head_->next); }
+
+    const_iterator end() const { return const_iterator((const list_node *)tail_); }
 
     bool empty() const { return head_->next == (list_node *)tail_; }
 
@@ -129,8 +137,18 @@ template <typename E> class singly_linked_list
 
     template <typename... Args> iterator insert_after(iterator iter, Args &&...args)
     {
+        if (iter == end()) [[unlikely]]
+        {
+            // Inserting after the sentinel would create an unreachable node
+            // that leaks when the list is cleared.
+            return end();
+        }
         list_node *prev_node = iter.get();
         list_node *node = allocator_->New<list_node>(std::forward<Args>(args)...);
+        if (node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
 
         node->next = prev_node->next;
         prev_node->next = node;
@@ -177,6 +195,7 @@ template <typename E> class singly_linked_list
 
     E &at(size_t idx)
     {
+        CXXASSERT(idx < count_);
         size_t i = 0;
         iterator it = begin();
         iterator last = end();
@@ -270,9 +289,9 @@ template <typename E> class singly_linked_list
     };
     struct list_info_node
     {
-        char data[sizeof(list_node) - sizeof(list_node *)];
+        alignas(alignof(E)) char data[sizeof(list_node) - sizeof(list_node *)];
         list_node *next;
-        list_info_node(){};
+        list_info_node() {};
     };
     static_assert(sizeof(list_node) == sizeof(list_info_node));
 };

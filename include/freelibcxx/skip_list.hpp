@@ -10,6 +10,7 @@ namespace freelibcxx
 {
 template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20> class skip_list
 {
+
   public:
     struct node_t;
     using list_node = node_t;
@@ -17,15 +18,15 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
   private:
     template <typename N, typename K> struct value_fn
     {
-        K operator()(N val) { return &val->element_; }
+        K operator()(N val) const { return &val->element_; }
     };
     template <typename N> struct prev_fn
     {
-        N operator()(N val) { return val->back_; }
+        N operator()(N val) const { return val->back_; }
     };
     template <typename N> struct next_fn
     {
-        N operator()(N val) { return val->level_[0].next_; }
+        N operator()(N val) const { return val->level_[0].next_; }
     };
 
     using NE = list_node *;
@@ -33,7 +34,7 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
 
   public:
     using const_iterator = base_bidirectional_iterator<CE, value_fn<CE, const E *>, prev_fn<CE>, next_fn<CE>>;
-    using iterator = base_bidirectional_iterator<NE, value_fn<NE, E *>, prev_fn<CE>, next_fn<NE>>;
+    using iterator = base_bidirectional_iterator<NE, value_fn<NE, E *>, prev_fn<NE>, next_fn<NE>>;
     /// return -1 walk left
     /// 1 walk right
     /// 0 stop
@@ -64,7 +65,7 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
     }
 
     skip_list(skip_list &&rhs) noexcept
-        : engine_(rhs.engine_())
+        : engine_(rhs.engine_.pick())
     {
         move(std::move(rhs));
     }
@@ -102,6 +103,10 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
 
         auto node = node_;
         auto insert_node = make_node(node_level + 1, std::forward<Args>(args)...);
+        if (insert_node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         node_t *cache_nodes[MAXLEVEL];
         // for each level of node
         // find the element path
@@ -124,6 +129,10 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
             cache_nodes[l]->level_[l].next_ = insert_node;
         }
         insert_node->back_ = node;
+        if (insert_node->level_[0].next_ != nullptr)
+        {
+            insert_node->level_[0].next_->back_ = insert_node;
+        }
 
         count_++;
         level_ = level;
@@ -133,13 +142,13 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
     bool remove(const E &element)
     {
         int cur_level = level_;
-        auto node = node_;
+        node_t *node = node_;
         node_t *cache_nodes[MAXLEVEL];
         // for each level of node
         // find the element path
         while (cur_level >= 0)
         {
-            auto next = node->level_[cur_level].next_;
+            node_t *next = node->level_[cur_level].next_;
             while (next && next->element_ < element)
             {
                 node = next;
@@ -148,25 +157,37 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
             cache_nodes[cur_level] = node;
             cur_level--;
         }
-        auto next = node->level_[0].next_;
-        if (next == nullptr || next->element_ != element)
+
+        node_t *target = node->level_[0].next_;
+        if (target == nullptr || !(target->element_ == element))
         {
             return false;
         }
 
-        // remote nodes each level
-        for (int l = level_; l >= 0; l--)
+        // Unlink only nodes that are actually the target at that level.  The
+        // old code unlinked the successor of the predecessor at every level,
+        // which silently dropped unrelated nodes from the upper index levels
+        // whenever the target did not reach that level.
+        for (int l = level_; l >= 0; --l)
         {
-            auto cur = cache_nodes[l]->level_[l].next_;
-            if (cur != nullptr)
+            if (cache_nodes[l]->level_[l].next_ == target)
             {
-                cache_nodes[l]->level_[l].next_ = cur->level_[l].next_;
+                cache_nodes[l]->level_[l].next_ = target->level_[l].next_;
             }
         }
-        next->element_.~E();
-        allocator_->Delete(next);
 
+        node_t *successor = target->level_[0].next_;
+        if (successor != nullptr)
+        {
+            successor->back_ = cache_nodes[0];
+        }
+
+        allocator_->Delete(target);
         count_--;
+        while (level_ > 0 && node_->level_[level_].next_ == nullptr)
+        {
+            --level_;
+        }
         return true;
     }
 
@@ -190,9 +211,12 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
                     node_->level_[level].next_ = target->level_[level].next_;
             }
 
-            target->element_.~E();
             allocator_->Delete(target);
             --count_;
+            while (level_ > 0 && node_->level_[level_].next_ == nullptr)
+            {
+                --level_;
+            }
             return iterator(next);
         }
 
@@ -219,9 +243,12 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
                 level_previous->level_[level].next_ = target->level_[level].next_;
         }
 
-        target->element_.~E();
         allocator_->Delete(target);
         --count_;
+        while (level_ > 0 && node_->level_[level_].next_ == nullptr)
+        {
+            --level_;
+        }
         return iterator(next);
     }
 
@@ -231,83 +258,33 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
 
     size_t deep() const { return level_; }
 
-    const E &front() const { return node_->level_[0].next_->element_; }
-
-    iterator begin() const { return iterator(node_->level_[0].next_); }
-
-    iterator end() const { return iterator(nullptr); }
-
-    iterator find(const E &element) const
+    const E &front() const
     {
-        node_t *node = node_;
-        int cur_level = level_;
-
-        while (cur_level >= 0)
-        {
-            auto next = node->level_[cur_level].next_;
-            while (next && next->element_ < element)
-            {
-                node = next;
-                next = node->level_[cur_level].next_;
-            }
-            cur_level--;
-        }
-        auto next = node->level_[0].next_;
-        if (next && next->element_ == element)
-        {
-            return iterator(next);
-        }
-        return iterator(nullptr);
+        CXXASSERT(count_ != 0);
+        return node_->level_[0].next_->element_;
     }
 
-    iterator lower_find(const E &element) const
-    {
-        node_t *node = node_;
-        int cur_level = level_;
+    iterator begin() { return iterator(node_->level_[0].next_); }
 
-        while (cur_level >= 0)
-        {
-            auto next = node->level_[cur_level].next_;
-            while (next && next->element_ < element)
-            {
-                node = next;
-                next = node->level_[cur_level].next_;
-            }
-            cur_level--;
-        }
-        if (node->element_ == element)
-        {
-            return iterator(node);
-        }
-        else
-        {
-            return iterator(node->level_[0].next_);
-        }
-    }
+    iterator end() { return iterator(nullptr); }
 
-    iterator upper_find(const E &element) const
-    {
-        node_t *node = node_;
-        int cur_level = level_;
+    const_iterator begin() const { return const_iterator(node_->level_[0].next_); }
 
-        while (cur_level >= 0)
-        {
-            auto next = node->level_[cur_level].next_;
-            while (next && next->element_ <= element)
-            {
-                node = next;
-                next = node->level_[cur_level].next_;
-            }
-            cur_level--;
-        }
-        if (node != nullptr)
-        {
-            return iterator(node->level_[0].next_);
-        }
-        return end();
-    }
+    const_iterator end() const { return const_iterator(nullptr); }
 
-    bool has(const E &element) const { return find(element) != end(); }
+    iterator find(const E &element) { return iterator(find_node(element)); }
+
+    const_iterator find(const E &element) const { return const_iterator(find_node(element)); }
+
+    iterator lower_find(const E &element) { return iterator(lower_node(element)); }
+
+    const_iterator lower_find(const E &element) const { return const_iterator(lower_node(element)); }
+
+    iterator upper_find(const E &element) { return iterator(upper_node(element)); }
+
+    const_iterator upper_find(const E &element) const { return const_iterator(upper_node(element)); }
+
+    bool has(const E &element) const { return find_node(element) != nullptr; }
 
     void clear() noexcept
     {
@@ -320,11 +297,11 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
         while (c != nullptr)
         {
             auto next = c->level_[0].next_;
-            c->element_.~E();
             allocator_->Delete(c);
             c = next;
         }
         count_ = 0;
+        level_ = 0;
     }
 
   private:
@@ -345,6 +322,65 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
         return node_level - 1;
     }
 
+    node_t *find_node(const E &element) const
+    {
+        node_t *node = node_;
+        int cur_level = level_;
+
+        while (cur_level >= 0)
+        {
+            node_t *next = node->level_[cur_level].next_;
+            while (next && next->element_ < element)
+            {
+                node = next;
+                next = node->level_[cur_level].next_;
+            }
+            cur_level--;
+        }
+        node_t *next = node->level_[0].next_;
+        if (next && next->element_ == element)
+        {
+            return next;
+        }
+        return nullptr;
+    }
+
+    node_t *lower_node(const E &element) const
+    {
+        node_t *node = node_;
+        int cur_level = level_;
+
+        while (cur_level >= 0)
+        {
+            node_t *next = node->level_[cur_level].next_;
+            while (next && next->element_ < element)
+            {
+                node = next;
+                next = node->level_[cur_level].next_;
+            }
+            cur_level--;
+        }
+        return node->level_[0].next_;
+    }
+
+    node_t *upper_node(const E &element) const
+    {
+        node_t *node = node_;
+        int cur_level = level_;
+
+        while (cur_level >= 0)
+        {
+            node_t *next = node->level_[cur_level].next_;
+            while (next && next->element_ <= element)
+            {
+                node = next;
+                next = node->level_[cur_level].next_;
+            }
+            cur_level--;
+        }
+        return node->level_[0].next_;
+    }
+
     void free() noexcept
     {
         if (node_ != nullptr)
@@ -362,7 +398,7 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
     void copy(const skip_list &rhs)
     {
         count_ = 0;
-        level_ = 1;
+        level_ = 0;
         allocator_ = rhs.allocator_;
         init();
         // TODO: n*log(n)
@@ -391,6 +427,10 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
     node_t *make_empty_node(int level)
     {
         void *n = allocator_->allocate(sizeof(node_t) + level * sizeof(index_node_t), alignof(node_t));
+        if (n == nullptr) [[unlikely]]
+        {
+            return nullptr;
+        }
         node_t *node = new (n) node_t();
         for (int i = 0; i < level; i++)
         {
@@ -402,6 +442,10 @@ template <typename E, typename RDENG = mt19937_random_engine, int MAXLEVEL = 20>
     template <typename... Args> node_t *make_node(int level, Args &&...args)
     {
         void *n = allocator_->allocate(sizeof(node_t) + level * sizeof(index_node_t), alignof(node_t));
+        if (n == nullptr) [[unlikely]]
+        {
+            return nullptr;
+        }
         node_t *node = new (n) node_t(nullptr, std::forward<Args>(args)...);
         return node;
     }

@@ -209,3 +209,75 @@ TEST_CASE("find binary in skip list", "skip_list")
     iter = list.lower_find(5);
     REQUIRE(iter == list.end());
 }
+
+TEST_CASE("skip list reverse iteration", "skip_list")
+{
+    skip_list<int> list(&LibAllocatorV, Catch::rngSeed(), {1, 2, 3, 4, 5, 6});
+    auto it = list.find(6);
+    REQUIRE(it != list.end());
+    --it;
+    REQUIRE(*it == 5);
+
+    int expected = 4;
+    while (it != list.begin())
+    {
+        --it;
+        REQUIRE(*it == expected);
+        expected--;
+    }
+}
+
+TEST_CASE("skip list back pointer after out of order insert", "skip_list")
+{
+    skip_list<int, mt19937_random_engine, 1> list(&LibAllocatorV, 1);
+    list.insert(2);
+    list.insert(1);
+    auto it = list.find(2);
+    REQUIRE(it != list.end());
+    --it;
+    REQUIRE(*it == 1);
+}
+
+TEST_CASE("skip list back pointer after removal", "skip_list")
+{
+    skip_list<int, mt19937_random_engine, 1> list(&LibAllocatorV, 1);
+    list.insert(1);
+    list.insert(2);
+    list.insert(3);
+    REQUIRE(list.remove(2));
+    auto it = list.find(3);
+    REQUIRE(it != list.end());
+    --it;
+    REQUIRE(*it == 1);
+}
+
+TEST_CASE("skip list lower find below the first element", "skip_list")
+{
+    skip_list<int> list(&LibAllocatorV, Catch::rngSeed(), {10, 20, 30});
+    REQUIRE(list.lower_find(0) == list.begin());
+    REQUIRE(*list.lower_find(0) == 10);
+    REQUIRE(list.upper_find(0) == list.begin());
+}
+
+TEST_CASE("skip list clear resets the level", "skip_list")
+{
+    skip_list<int> list(&LibAllocatorV, Catch::rngSeed());
+    for (int i = 0; i < 32; i++)
+        list.insert(i);
+    REQUIRE(list.deep() > 0);
+    list.clear();
+    REQUIRE(list.size() == 0);
+    REQUIRE(list.deep() == 0);
+    REQUIRE(list.begin() == list.end());
+}
+
+TEST_CASE("skip list copy after many random draws", "skip_list")
+{
+    skip_list<int> list(&LibAllocatorV, 7);
+    for (int i = 0; i < 700; i++)
+        list.insert(i);
+    skip_list<int> copy = list;
+    REQUIRE(copy.size() == 700);
+    REQUIRE(copy.has(0));
+    REQUIRE(copy.has(699));
+}

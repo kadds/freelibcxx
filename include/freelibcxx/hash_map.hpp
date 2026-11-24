@@ -34,10 +34,7 @@ template <typename K, typename V> struct hash_map_pair : hash_set_pair<K>
 };
 
 template <typename T>
-concept hash_map_has_value = requires(T t)
-{
-    t.value;
-};
+concept hash_map_has_value = requires(T t) { t.value; };
 
 template <typename P, typename hash_func> class base_hash_map
 {
@@ -66,27 +63,35 @@ template <typename P, typename hash_func> class base_hash_map
 
     template <typename H, typename E> struct value_fn
     {
-        E operator()(H val) { return &val.node->content; }
+        E operator()(H val) const { return &val.node->content; }
     };
     template <typename H> struct next_fn
     {
-        H operator()(H val)
+        H operator()(H val) const
         {
             H holder = val;
-            if (!holder.node->next)
+            if (holder.node == nullptr)
             {
-                holder.node = holder.node->next;
-                while (!holder.node)
-                {
-                    holder.table++;
-                    if (holder.table >= holder.end_table)
-                        break;
-                    holder.node = holder.table->next;
-                }
+                return holder;
             }
-            else
+            if (holder.node->next != nullptr)
             {
                 holder.node = holder.node->next;
+                return holder;
+            }
+            holder.node = nullptr;
+            for (;;)
+            {
+                holder.table++;
+                if (holder.table == holder.end_table)
+                {
+                    break;
+                }
+                if (holder.table->next != nullptr)
+                {
+                    holder.node = holder.table->next;
+                    break;
+                }
             }
             return holder;
         }
@@ -107,6 +112,10 @@ template <typename P, typename hash_func> class base_hash_map
         , cap_(0)
         , allocator_(allocator)
     {
+        if (capacity != 0 && !recapacity(select_capacity(capacity))) [[unlikely]]
+        {
+            // Leave the map empty; the next insert retries the allocation.
+        }
     }
 
     base_hash_map(Allocator *allocator, std::initializer_list<P> il)
@@ -151,30 +160,61 @@ template <typename P, typename hash_func> class base_hash_map
 
     template <typename... Args> iterator insert(Args &&...args)
     {
-        ensure(size_ + 1);
-        node_t *node = allocator_->New<node_t>(nullptr, std::forward<Args>(args)...);
-        size_t hash = hash_key(node->content.key);
+        P content(std::forward<Args>(args)...);
+        if (!ensure(size_ + 1) || table_ == nullptr) [[unlikely]]
+        {
+            return end();
+        }
+
+        const size_t hash = hash_key(content.key);
+        node_t *previous = nullptr;
+        for (node_t *node = table_[hash].next; node != nullptr; previous = node, node = node->next)
+        {
+            if (!(node->content.key == content.key))
+            {
+                continue;
+            }
+            // Replacing an existing key keeps the map unique.
+            node_t *replacement = allocator_->New<node_t>(nullptr, std::move(content));
+            if (replacement == nullptr) [[unlikely]]
+            {
+                return end();
+            }
+            replacement->next = node->next;
+            if (previous != nullptr)
+            {
+                previous->next = replacement;
+            }
+            else
+            {
+                table_[hash].next = replacement;
+            }
+            allocator_->Delete(node);
+            return iterator(holder(&table_[hash], table_ + cap_, replacement));
+        }
+
+        node_t *node = allocator_->New<node_t>(nullptr, std::move(content));
+        if (node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         node->next = table_[hash].next;
         table_[hash].next = node;
         size_++;
-        return iterator(holder(&table_[hash], table_ + cap_, table_[hash].next));
+        return iterator(holder(&table_[hash], table_ + cap_, node));
     }
 
-    bool has(const K &key)
-    {
-        int count = key_count(key);
-        return count > 0;
-    }
+    bool has(const K &key) const { return find_node(key) != nullptr; }
 
-    int key_count(const K &key)
+    int key_count(const K &key) const
     {
-        if (size_ == 0) [[unlikely]]
+        if (size_ == 0 || table_ == nullptr || cap_ == 0) [[unlikely]]
         {
             return 0;
         }
-        size_t hash = hash_key(key);
+        const size_t hash = hash_key(key);
         int i = 0;
-        for (auto it = table_[hash].next; it != nullptr; it = it->next)
+        for (const node_t *it = table_[hash].next; it != nullptr; it = it->next)
         {
             if (it->content.key == key)
                 i++;
@@ -184,7 +224,7 @@ template <typename P, typename hash_func> class base_hash_map
 
     void remove(const K &key)
     {
-        if (size_ == 0) [[unlikely]]
+        if (size_ == 0 || table_ == nullptr || cap_ == 0) [[unlikely]]
         {
             return;
         }
@@ -215,7 +255,7 @@ template <typename P, typename hash_func> class base_hash_map
     // transactions whose rollback must remain infallible.
     node_t *detach(const K &key)
     {
-        if (size_ == 0) [[unlikely]]
+        if (size_ == 0 || table_ == nullptr || cap_ == 0) [[unlikely]]
             return nullptr;
         const size_t hash = hash_key(key);
         node_t *previous = nullptr;
@@ -241,7 +281,7 @@ template <typename P, typename hash_func> class base_hash_map
     // does not grow the hash table: rollback paths must not allocate.
     bool attach(node_t *node)
     {
-        if (node == nullptr || table_ == nullptr || has(node->content.key))
+        if (node == nullptr || table_ == nullptr || cap_ == 0 || has(node->content.key))
             return false;
         const size_t hash = hash_key(node->content.key);
         node->next = table_[hash].next;
@@ -260,6 +300,11 @@ template <typename P, typename hash_func> class base_hash_map
 
     void clear() noexcept
     {
+        if (table_ == nullptr)
+        {
+            size_ = 0;
+            return;
+        }
         for (size_t i = 0; i < cap_; i++)
         {
             for (auto it = table_[i].next; it != nullptr;)
@@ -275,27 +320,49 @@ template <typename P, typename hash_func> class base_hash_map
 
     size_t capacity() const { return cap_; }
 
-    iterator begin() const
+    iterator begin()
     {
-        auto table = this->table_;
-        if (table == nullptr || size_ == 0)
+        if (table_ == nullptr || size_ == 0) [[unlikely]]
         {
             return end();
         }
-        auto end = this->table_ + cap_;
-        auto node = this->table_->next;
-        if (!node)
+        const auto last = table_ + cap_;
+        entry *table = table_;
+        node_t *node = nullptr;
+        for (; table != last; table++)
         {
-            while (!table->next && table != end)
-            {
-                table++;
-            }
             node = table->next;
+            if (node != nullptr)
+            {
+                break;
+            }
         }
-        return iterator(holder(table, end, node));
+        return iterator(holder(table, last, node));
     }
 
-    iterator end() const { return iterator(holder(table_ + cap_, table_ + cap_, nullptr)); }
+    iterator end() { return iterator(holder(table_ + cap_, table_ + cap_, nullptr)); }
+
+    const_iterator begin() const
+    {
+        if (table_ == nullptr || size_ == 0) [[unlikely]]
+        {
+            return end();
+        }
+        const auto last = table_ + cap_;
+        const entry *table = table_;
+        const node_t *node = nullptr;
+        for (; table != last; table++)
+        {
+            node = table->next;
+            if (node != nullptr)
+            {
+                break;
+            }
+        }
+        return const_iterator(const_holder(table, last, node));
+    }
+
+    const_iterator end() const { return const_iterator(const_holder(table_ + cap_, table_ + cap_, nullptr)); }
 
   protected:
     size_t size_;
@@ -303,13 +370,45 @@ template <typename P, typename hash_func> class base_hash_map
     size_t cap_;
     Allocator *allocator_;
 
-    void recapacity(size_t new_capacity)
+    node_t *find_node(const K &key)
     {
+        if (size_ == 0 || table_ == nullptr || cap_ == 0) [[unlikely]]
+            return nullptr;
+        const size_t hash = hash_key(key);
+        for (node_t *it = table_[hash].next; it != nullptr; it = it->next)
+        {
+            if (it->content.key == key)
+                return it;
+        }
+        return nullptr;
+    }
+
+    const node_t *find_node(const K &key) const
+    {
+        if (size_ == 0 || table_ == nullptr || cap_ == 0) [[unlikely]]
+            return nullptr;
+        const size_t hash = hash_key(key);
+        for (const node_t *it = table_[hash].next; it != nullptr; it = it->next)
+        {
+            if (it->content.key == key)
+                return it;
+        }
+        return nullptr;
+    }
+
+    bool recapacity(size_t new_capacity)
+    {
+        if (new_capacity == 0)
+            new_capacity = 1;
         if (new_capacity == cap_) [[unlikely]]
         {
-            return;
+            return true;
         }
         auto new_table = allocator_->NewArray<entry>(new_capacity);
+        if (new_table == nullptr) [[unlikely]]
+        {
+            return false;
+        }
         if (table_ != nullptr)
         {
             for (size_t i = 0; i < cap_; i++)
@@ -328,16 +427,27 @@ template <typename P, typename hash_func> class base_hash_map
         }
         table_ = new_table;
         cap_ = new_capacity;
+        return true;
     }
 
-    size_t hash_key(const K &key) { return hash_func()(key) % cap_; }
-
-    void ensure(size_t new_count)
+    size_t hash_key(const K &key) const
     {
-        if (new_count >= cap_ * 75 / 100)
+        if (cap_ == 0) [[unlikely]]
+            return 0;
+        return hash_func()(key) % cap_;
+    }
+
+    bool ensure(size_t new_count)
+    {
+        if (cap_ == 0) [[unlikely]]
         {
-            recapacity(select_capacity(max(cap_ + 1, new_count)));
+            return recapacity(select_capacity(max<size_t>(1, new_count)));
         }
+        if (new_count * 100 >= cap_ * 75)
+        {
+            return recapacity(select_capacity(max(cap_ + 1, new_count)));
+        }
+        return true;
     }
 
     void free() noexcept
@@ -348,19 +458,29 @@ template <typename P, typename hash_func> class base_hash_map
             allocator_->DeleteArray(cap_, table_);
             table_ = nullptr;
         }
+        size_ = 0;
+        cap_ = 0;
     }
 
     void copy(const base_hash_map &rhs)
     {
         allocator_ = rhs.allocator_;
-        cap_ = select_capacity(rhs.size_);
         size_ = 0;
-        table_ = allocator_->NewArray<entry>(cap_);
+        table_ = nullptr;
+        cap_ = 0;
+        if (rhs.size_ == 0) [[unlikely]]
+        {
+            return;
+        }
+        if (!recapacity(select_capacity(rhs.size_))) [[unlikely]]
+        {
+            return;
+        }
         auto iter = rhs.begin();
         while (iter != rhs.end())
         {
-            auto v = *iter;
-            insert(std::move(v));
+            const P &v = *iter;
+            insert(v);
             iter++;
         }
     }
@@ -386,7 +506,7 @@ template <typename P, typename hash_func> class base_hash_map
         template <typename... Args>
         node_t(node_t *next, Args &&...args)
             : content(std::forward<Args>(args)...)
-            , next(next){};
+            , next(next) {};
     };
 
     struct entry
@@ -404,65 +524,43 @@ class hash_map : public base_hash_map<hash_map_pair<K, V>, hash_func>
 {
   private:
     using Parent = base_hash_map<hash_map_pair<K, V>, hash_func>;
-    struct key_find_func
-    {
-        const K &key;
-        key_find_func(const K &key)
-            : key(key)
-        {
-        }
-        bool operator()(const hash_map_pair<K, V> &p) const { return p.key == key; }
-    };
 
   public:
     using Parent::Parent;
 
-    optional<V> get(const K &key)
+    optional<V> get(const K &key) const
     {
-        if (this->size_ == 0) [[unlikely]]
+        auto *node = this->find_node(key);
+        if (node == nullptr) [[unlikely]]
         {
             return nullopt;
         }
-        size_t hash = this->hash_key(key);
-        for (auto it = this->table_[hash].next; it != nullptr; it = it->next)
-        {
-            if (it->content.key == key)
-            {
-                return it->content.value;
-            }
-        }
-        return nullopt;
+        return node->content.value;
     }
 
-    // danger!!!
-    optional<V &> get_ref(const K &key)
-    {
-        if (this->count == 0) [[unlikely]]
-        {
-            return nullopt;
-        }
-        size_t hash = this->hash_key(key);
-        for (auto it = this->table[hash].next; it != nullptr; it = it->next)
-        {
-            if (it->content.key == key)
-            {
-                return it->content.value;
-            }
-        }
-        return nullopt;
-    }
+    /// \warning The returned pointer is invalidated by insert/remove/clear.
+    V *get_ref(const K &key) { return get_ptr(key); }
+
+    const V *get_ref(const K &key) const { return get_ptr(key); }
 
     V *get_ptr(const K &key)
     {
-        if (this->size_ == 0) [[unlikely]]
-            return nullptr;
-        size_t hash = this->hash_key(key);
-        for (auto it = this->table_[hash].next; it != nullptr; it = it->next)
+        auto *node = this->find_node(key);
+        if (node == nullptr) [[unlikely]]
         {
-            if (it->content.key == key)
-                return &it->content.value;
+            return nullptr;
         }
-        return nullptr;
+        return &node->content.value;
+    }
+
+    const V *get_ptr(const K &key) const
+    {
+        auto *node = this->find_node(key);
+        if (node == nullptr) [[unlikely]]
+        {
+            return nullptr;
+        }
+        return &node->content.value;
     }
 };
 

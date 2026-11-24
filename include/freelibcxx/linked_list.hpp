@@ -14,15 +14,15 @@ template <typename E> class linked_list
   private:
     template <typename N, typename K> struct value_fn
     {
-        K operator()(N val) { return &val->element; }
+        K operator()(N val) const { return &val->element; }
     };
     template <typename N> struct prev_fn
     {
-        N operator()(N val) { return val->prev; }
+        N operator()(N val) const { return val->prev; }
     };
     template <typename N> struct next_fn
     {
-        N operator()(N val) { return val->next; }
+        N operator()(N val) const { return val->next; }
     };
     using NE = list_node *;
     using CE = const list_node *;
@@ -81,6 +81,10 @@ template <typename E> class linked_list
     template <typename... Args> iterator push_back(Args &&...args)
     {
         list_node *node = allocator_->New<list_node>(std::forward<Args>(args)...);
+        if (node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         node->next = (list_node *)tail_;
         tail_->prev->next = node;
         node->prev = tail_->prev;
@@ -92,6 +96,10 @@ template <typename E> class linked_list
     template <typename... Args> iterator push_front(Args &&...args)
     {
         list_node *node = allocator_->New<list_node>(std::forward<Args>(args)...);
+        if (node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         list_node *next = ((list_node *)head_)->next;
         ((list_node *)head_)->next = node;
         node->next = next;
@@ -119,8 +127,7 @@ template <typename E> class linked_list
         E e = head_->next->element;
         list_node *node = head_->next;
         node->next->prev = (list_node *)head_;
-        tail_->next = node->prev;
-        head_->next = head_->next->next;
+        head_->next = node->next;
         allocator_->Delete(node);
         count_--;
         return e;
@@ -128,13 +135,21 @@ template <typename E> class linked_list
 
     size_t size() const { return count_; }
 
-    iterator begin() const { return iterator(head_->next); }
+    iterator begin() { return iterator(head_->next); }
 
-    iterator end() const { return iterator((list_node *)tail_); }
+    iterator end() { return iterator((list_node *)tail_); }
 
-    iterator rbegin() const { return iterator(((list_node *)tail_)->prev); }
+    const_iterator begin() const { return const_iterator(head_->next); }
 
-    iterator rend() const { return iterator((list_node *)head_); }
+    const_iterator end() const { return const_iterator((const list_node *)tail_); }
+
+    iterator rbegin() { return iterator(((list_node *)tail_)->prev); }
+
+    iterator rend() { return iterator((list_node *)head_); }
+
+    const_iterator rbegin() const { return const_iterator(((const list_node *)tail_)->prev); }
+
+    const_iterator rend() const { return const_iterator((const list_node *)head_); }
 
     bool empty() const { return count_ == 0; }
 
@@ -178,11 +193,41 @@ template <typename E> class linked_list
         return last;
     }
 
-    /// insert node before parameter iter
-    template <typename... Args> iterator insert(iterator iter, Args... args)
+    const_iterator find(const E &e) const
     {
+        auto it = begin();
+        auto last = end();
+        while (it != last)
+        {
+            if (*it == e)
+            {
+                return it;
+            }
+            ++it;
+        }
+        return last;
+    }
+
+    /// insert node before parameter iter
+    template <typename... Args> iterator insert(iterator iter, Args &&...args)
+    {
+        // before-rend means before the head sentinel, i.e. push_front.
+        if (iter.get() == (list_node *)head_) [[unlikely]]
+        {
+            return push_front(std::forward<Args>(args)...);
+        }
+
         list_node *after_node = iter.get();
+        CXXASSERT(after_node->prev != nullptr);
+        if (after_node->prev == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         list_node *node = allocator_->New<list_node>(std::forward<Args>(args)...);
+        if (node == nullptr) [[unlikely]]
+        {
+            return end();
+        }
         auto last = after_node->prev;
 
         last->next = node;
@@ -310,9 +355,9 @@ template <typename E> class linked_list
     };
     struct list_info_node
     {
-        char data[sizeof(list_node) - sizeof(list_node *) * 2];
+        alignas(alignof(E)) char data[sizeof(list_node) - sizeof(list_node *) * 2];
         list_node *prev, *next;
-        list_info_node(){};
+        list_info_node() {};
     };
 
     static_assert(sizeof(list_node) == sizeof(list_info_node));

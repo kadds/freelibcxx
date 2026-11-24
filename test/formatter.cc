@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "freelibcxx/string.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
 using namespace freelibcxx;
 
 static_assert(format_detail::valid_literal<int>("{:08x}", 6));
@@ -171,4 +172,75 @@ TEST_CASE("bounded brace formatter formats decimal hex and pointers", "formatter
     buffer[result.written] = '\0';
     const std::string_view rendered(buffer);
     REQUIRE(rendered.starts_with("-42 ab AB 0x"));
+}
+
+TEST_CASE("integer to string exact fit", "formatter")
+{
+    char buffer[8];
+    auto positive = int642str(span<char>(buffer, 3), 123, 10);
+    REQUIRE(positive.has_value());
+    REQUIRE(*positive == 3);
+    REQUIRE(const_string_view(buffer, 3) == "123");
+
+    auto negative = int642str(span<char>(buffer, 4), -123, 10);
+    REQUIRE(negative.has_value());
+    REQUIRE(*negative == 4);
+    REQUIRE(const_string_view(buffer, 4) == "-123");
+
+    auto unsigned_exact = uint642str(span<char>(buffer, 3), 999, 10);
+    REQUIRE(unsigned_exact.has_value());
+    REQUIRE(*unsigned_exact == 3);
+    REQUIRE(const_string_view(buffer, 3) == "999");
+
+    auto too_small = int642str(span<char>(buffer, 3), 1000, 10);
+    REQUIRE(!too_small.has_value());
+}
+
+TEST_CASE("bounded formatter large integers", "formatter")
+{
+    char buffer[96]{};
+
+    auto big = format_to(span<char>(buffer, sizeof(buffer) - 1), "{}", 100000000000000000LL);
+    REQUIRE(big.error == format_error::none);
+    REQUIRE(big.written == 18);
+    REQUIRE(const_string_view(buffer, big.written) == "100000000000000000");
+
+    char min_buffer[96]{};
+    auto smallest =
+        format_to(span<char>(min_buffer, sizeof(min_buffer) - 1), "{}", std::numeric_limits<int64_t>::min());
+    REQUIRE(smallest.error == format_error::none);
+    REQUIRE(smallest.written == 20);
+    REQUIRE(const_string_view(min_buffer, smallest.written) == "-9223372036854775808");
+
+    char max_buffer[96]{};
+    auto largest =
+        format_to(span<char>(max_buffer, sizeof(max_buffer) - 1), "{}", std::numeric_limits<uint64_t>::max());
+    REQUIRE(largest.error == format_error::none);
+    REQUIRE(largest.written == 20);
+    REQUIRE(const_string_view(max_buffer, largest.written) == "18446744073709551615");
+}
+
+TEST_CASE("bounded formatter pads after the sign", "formatter")
+{
+    char buffer[32]{};
+    auto result = format_to(span<char>(buffer, sizeof(buffer) - 1), "{:06d}", -42);
+    REQUIRE(result.error == format_error::none);
+    REQUIRE(const_string_view(buffer, result.written) == "-00042");
+
+    char positive[32]{};
+    auto positive_result = format_to(span<char>(positive, sizeof(positive) - 1), "{:06d}", 42);
+    REQUIRE(positive_result.error == format_error::none);
+    REQUIRE(const_string_view(positive, positive_result.written) == "000042");
+}
+
+TEST_CASE("integer parser validates the digit for the base", "formatter")
+{
+    const_string_view two("8");
+    const_string_view eight("9");
+    const_string_view minus("-");
+    REQUIRE(!two.to_int64(2).has_value());
+    REQUIRE(!eight.to_int64(8).has_value());
+    REQUIRE(!two.to_uint64(2).has_value());
+    REQUIRE(!minus.to_int64().has_value());
+    REQUIRE(!minus.to_uint64().has_value());
 }

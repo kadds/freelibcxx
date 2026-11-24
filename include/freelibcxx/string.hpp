@@ -72,7 +72,8 @@ template <typename CE> class base_string_view
     }
 
     template <typename U>
-    requires std::is_same_v<CE, const char> base_string_view(const base_string_view<char> &rhs)
+        requires std::is_same_v<CE, const char>
+    base_string_view(const base_string_view<char> &rhs)
         : ptr_(rhs.ptr_)
         , len_(rhs.len_)
     {
@@ -80,21 +81,32 @@ template <typename CE> class base_string_view
 
     CE *data() { return ptr_; }
 
+    CE *data() const { return ptr_; }
+
     size_t size() const { return len_; }
 
-    string to_string(Allocator *allocator);
+    string to_string(Allocator *allocator) const;
 
     iterator begin() { return iterator(ptr_); }
 
     iterator end() { return iterator(ptr_ + len_); }
 
-    CE &first() { return ptr_[0]; }
+    CE &first()
+    {
+        CXXASSERT(len_ > 0);
+        return ptr_[0];
+    }
 
-    CE &last() { return ptr_[len_ - 1]; }
+    CE &last()
+    {
+        CXXASSERT(len_ > 0);
+        return ptr_[len_ - 1];
+    }
 
     base_string_view substr(size_t pos, size_t len)
     {
-        CXXASSERT(pos <= len_ && pos + len <= len_);
+        CXXASSERT(pos <= len_);
+        CXXASSERT(len <= len_ - pos);
         return base_string_view(ptr_ + pos, len);
     }
 
@@ -137,11 +149,19 @@ template <typename CE> class base_string_view
         {
             return false;
         }
+        if (len_ == 0)
+        {
+            return true;
+        }
         return memcmp(ptr_, rhs.ptr_, len_) == 0;
     }
 
     bool operator==(const char *rhs) const
     {
+        if (rhs == nullptr) [[unlikely]]
+        {
+            return size() == 0;
+        }
         size_t len = strlen(rhs);
         if (len != len_)
         {
@@ -199,7 +219,7 @@ template <typename CE> class base_string_view
         auto len = len_;
         while (len > 0)
         {
-            if (!f(ptr[len]))
+            if (!f(ptr[len - 1]))
             {
                 break;
             }
@@ -236,7 +256,6 @@ class string
         N operator()(N val) { return val; }
     };
 
-
     template <typename N> struct random_fn
     {
         N operator[](ptrdiff_t index) { return val_ + index; }
@@ -255,7 +274,7 @@ class string
 
   public:
     using const_iterator = base_random_access_iterator<CE, value_fn<CE>, random_fn<CE>>;
-    using iterator = base_random_access_iterator<NE, value_fn<NE>,  random_fn<NE>>;
+    using iterator = base_random_access_iterator<NE, value_fn<NE>, random_fn<NE>>;
 
     string(const string &rhs) { copy(rhs); }
 
@@ -273,13 +292,13 @@ class string
     static string from_cstr(const char *str)
     {
         string s(nullptr);
-        s.init_lit(str);
+        s.init_lit(str, strlen(str));
         return s;
     }
 
-    string(const_string_view view) { init_lit(view.data()); }
+    string(const_string_view view) { init_lit(view.data(), view.size()); }
 
-    string(string_view view) { init_lit(view.data()); }
+    string(string_view view) { init_lit(view.data(), view.size()); }
 
     ~string() { free(); }
 
@@ -325,25 +344,13 @@ class string
         return string_view(data(), size());
     }
 
-    const_string_view view() const
-    {
-        CXXASSERT(!is_shared());
-        return const_string_view(data(), size());
-    }
+    const_string_view view() const { return const_string_view(data(), size()); }
 
-    const_string_view const_view() const
-    {
-        CXXASSERT(!is_shared());
-        return const_string_view(data(), size());
-    }
+    const_string_view const_view() const { return const_string_view(data(), size()); }
 
     const_string_view substr(size_t pos, size_t len) const { return view().substr(pos, len); }
 
-    ::freelibcxx::span<const char> span() const
-    {
-        CXXASSERT(!is_shared());
-        return ::freelibcxx::span(data(), size());
-    }
+    ::freelibcxx::span<const char> span() const { return ::freelibcxx::span(data(), size()); }
 
     ::freelibcxx::span<char> span()
     {
@@ -402,7 +409,12 @@ class string
 
     void remove_at(size_t index, size_t end_index)
     {
-        CXXASSERT(index < end_index);
+        CXXASSERT(index <= end_index);
+        CXXASSERT(end_index <= size());
+        if (index > end_index || end_index > size())
+        {
+            return;
+        }
         remove_n(index, end_index - index);
     }
     void remove_n(size_t index, size_t chars);
@@ -467,7 +479,7 @@ class string
     void clear() { resize(0); }
     void resize(size_t size);
 
-    void ensure(size_t cap);
+    bool ensure(size_t cap);
 
     void insert(iterator iter, const char *buf, size_t len) { insert_at(iter - begin(), buf, len); }
 
@@ -568,7 +580,11 @@ class string
 
       public:
         size_t size() const { return cap() - static_cast<uint8_t>(data_[23]); }
-        void set_size(size_t c) { data_[23] = cap() - c; }
+        void set_size(size_t c)
+        {
+            CXXASSERT(c <= cap());
+            data_[23] = static_cast<uint8_t>(cap() - c);
+        }
         size_t cap() const { return 23; }
         char *buffer() { return data_; }
         const char *buffer() const { return data_; }
@@ -606,7 +622,22 @@ class string
 
     void init(Allocator *allocator, const char *str, int len = -1);
 
-    void init_lit(const char *str);
+    void init_lit(const char *str, size_t len);
+
+    char *buffer_impl() { return is_sso() ? stack_.buffer() : heap_.buffer(); }
+    const char *buffer_impl() const { return is_sso() ? stack_.buffer() : heap_.buffer(); }
+    Allocator *current_allocator() const { return is_sso() ? stack_.allocator() : heap_.allocator(); }
+    void set_size(size_t size)
+    {
+        if (is_sso())
+        {
+            stack_.set_size(size);
+        }
+        else
+        {
+            heap_.set_size(size);
+        }
+    }
 
   private:
     bool is_sso() const { return stack_.is_stack(); }
@@ -733,66 +764,12 @@ template <typename CE> typename base_string_view<CE>::iterator base_string_view<
     {
         return begin();
     }
-    if (m == 1) [[unlikely]]
-    {
-        return rfind(str[0]);
-    }
 
-    if (m <= 5) [[likely]]
-    {
-        return rstrstr(str);
-    }
-
-    // Rabin-Karp Algorithm
-    constexpr uint64_t P = 16777619;
-    const char *haystack = ptr_;
-    const char *needle = str.ptr_;
-
-    size_t hash_m = 0;
-    size_t hash_n = 0;
-    size_t pow = 1;
-    size_t q = P;
-
-    size_t i = 0;
-    for (; i < m; i++)
-    {
-        hash_m = hash_m * P + needle[m - i - 1];
-        hash_n = hash_n * P + haystack[n - i - 1];
-    }
-    if (hash_m == hash_n)
-    {
-        if (substr(m - i - 1, m) == str)
-        {
-            return begin() + m - i - 1;
-        }
-    }
-
-    for (size_t j = m; j > 0; j >>= 1)
-    {
-        if (j & 0x1)
-        {
-            pow *= q;
-        }
-        q *= q;
-    }
-
-    while (i < n)
-    {
-        size_t v = i - m;
-        hash_n *= P;
-        hash_n += haystack[n - i - 1];
-        hash_n -= pow * haystack[n - v - 1];
-        i++;
-        v++;
-        if (hash_m == hash_n)
-        {
-            if (substr(n - v - m, m) == str)
-            {
-                return begin() + n - v - m;
-            }
-        }
-    }
-    return end();
+    // rstrstr() is a straightforward backward search, which keeps the
+    // boundary handling simple.  The previous Rabin-Karp branch computed a
+    // window index of SIZE_MAX for a match ending exactly at the end of the
+    // view.
+    return rstrstr(str);
 }
 
 template <typename CE> typename base_string_view<CE>::iterator base_string_view<CE>::strstr(const_string_view str)
@@ -801,17 +778,16 @@ template <typename CE> typename base_string_view<CE>::iterator base_string_view<
     size_t m = str.len_;
     const char *haystack = ptr_;
     const char *needle = str.ptr_;
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i + m <= n; i++)
     {
         bool found = true;
         for (size_t j = 0; j < m; j++)
         {
-            if (haystack[i + j] == needle[j])
+            if (haystack[i + j] != needle[j])
             {
-                continue;
+                found = false;
+                break;
             }
-            found = false;
-            break;
         }
 
         if (found) [[unlikely]]
@@ -825,26 +801,34 @@ template <typename CE> typename base_string_view<CE>::iterator base_string_view<
 
 template <typename CE> typename base_string_view<CE>::iterator base_string_view<CE>::rstrstr(const_string_view str)
 {
-    size_t n = len_;
-    size_t m = str.len_;
+    const size_t n = len_;
+    const size_t m = str.len_;
+    if (m == 0)
+    {
+        return begin();
+    }
+    if (n < m)
+    {
+        return end();
+    }
+
     const char *haystack = ptr_;
     const char *needle = str.ptr_;
-    for (size_t i = n; i > 0; i--)
+    size_t pos = n - m + 1;
+    while (pos-- > 0)
     {
         bool found = true;
         for (size_t j = 0; j < m; j++)
         {
-            if (haystack[i + j - m - 1] == needle[j])
+            if (haystack[pos + j] != needle[j])
             {
-                continue;
+                found = false;
+                break;
             }
-            found = false;
-            break;
         }
-
         if (found) [[unlikely]]
         {
-            return begin() + i - m - 1;
+            return begin() + pos;
         }
     }
 
@@ -853,26 +837,31 @@ template <typename CE> typename base_string_view<CE>::iterator base_string_view<
 
 template <typename CE> template <size_t N> size_t base_string_view<CE>::split_n(char c, base_string_view views[N])
 {
-    size_t index = 0;
-    auto iter = begin();
-    const auto e = end();
-    base_string_view sv = *this;
-    while (iter != e && index < N)
+    static_assert(N > 0, "split_n needs at least one output slot");
+
+    if (len_ == 0)
     {
-        sv = sv.substr(iter - sv.begin());
-        auto new_iter = sv.find(c);
-        views[index++] = sv.substr(0, new_iter - sv.begin());
-        if (new_iter == e)
+        return 0;
+    }
+
+    // Similar to Go's strings.SplitN: at most N fields, and the last field
+    // receives the unsplit remainder.
+    size_t count = 0;
+    size_t start = 0;
+    while (count + 1 < N)
+    {
+        auto rest = substr(start);
+        auto it = rest.find(c);
+        if (it == rest.end())
         {
             break;
         }
-        iter = new_iter + 1;
+        const size_t offset = static_cast<size_t>(it - rest.begin());
+        views[count++] = rest.substr(0, offset);
+        start += offset + 1;
     }
-    if (sv.size() > 0 && index < N)
-    {
-        views[index++] = sv.substr(sv.size() - 1, 0);
-    }
-    return index;
+    views[count++] = substr(start);
+    return count;
 }
 
 template <typename CE> vector<base_string_view<CE>> base_string_view<CE>::split(char c, Allocator *vec_allocator)
@@ -899,7 +888,7 @@ template <typename CE> vector<base_string_view<CE>> base_string_view<CE>::split(
     return vec;
 }
 
-template <typename CE> string base_string_view<CE>::to_string(Allocator *allocator)
+template <typename CE> string base_string_view<CE>::to_string(Allocator *allocator) const
 {
     return string(allocator, ptr_, len_);
 }
@@ -913,11 +902,11 @@ template <typename CE> bool base_string_view<CE>::operator==(const string &rhs) 
 
 inline string::string(Allocator *allocator)
 {
-    heap_.init();
-    stack_.set_size(0);
+    stack_.init();
     stack_.set_allocator(allocator);
     stack_.buffer()[0] = 0;
 }
+
 inline string &string::operator=(const string &rhs)
 {
     if (this == &rhs)
@@ -936,24 +925,39 @@ inline string &string::operator=(string &&rhs) noexcept
     return *this;
 }
 
-inline void string::append_buffer(const char *buf, size_t length) { insert_at(size(), buf, length); }
+inline void string::append_buffer(const char *buf, size_t length)
+{
+    if (length == 0)
+    {
+        return;
+    }
+    insert_at(size(), buf, length);
+}
 
 inline void string::push_back(char ch) { append_buffer(&ch, 1); }
 
 inline char string::pop_back()
 {
-    const char *b = data();
-    size_t length = size();
+    const size_t length = size();
     CXXASSERT(length > 0);
-    char c = b[length - 1];
+    if (length == 0) [[unlikely]]
+    {
+        return 0;
+    }
+    char c = buffer_impl()[length - 1];
     remove_n(length - 1, 1);
     return c;
 }
+
 inline char string::pop_front()
 {
-    const char *b = data();
-    CXXASSERT(size() > 0);
-    char c = b[0];
+    const size_t length = size();
+    CXXASSERT(length > 0);
+    if (length == 0) [[unlikely]]
+    {
+        return 0;
+    }
+    char c = buffer_impl()[0];
     remove_n(0, 1);
     return c;
 }
@@ -961,24 +965,22 @@ inline char string::pop_front()
 inline void string::remove_n(size_t index, size_t chars)
 {
     CXXASSERT(!is_shared());
-    size_t s = size();
-    CXXASSERT(s >= chars);
-    size_t new_size = s - chars;
-    size_t end_index = index + chars;
+    if (is_shared()) [[unlikely]]
+    {
+        return;
+    }
+    const size_t s = size();
+    CXXASSERT(index <= s);
+    CXXASSERT(chars <= s - index);
+    if (index > s || chars > s - index || chars == 0) [[unlikely]]
+    {
+        return;
+    }
 
-    char *buf = nullptr;
-    if (!is_sso())
-    {
-        // heap_
-        buf = heap_.buffer();
-        heap_.set_size(new_size);
-    }
-    else
-    {
-        buf = stack_.buffer();
-        stack_.set_size(new_size);
-    }
-    memmove(buf + index, buf + end_index, new_size - index);
+    const size_t new_size = s - chars;
+    char *buf = buffer_impl();
+    memmove(buf + index, buf + index + chars, new_size - index);
+    set_size(new_size);
     buf[new_size] = 0;
 }
 
@@ -992,10 +994,15 @@ inline bool string::operator==(const string &rhs) const
     {
         return false;
     }
+    if (lc == 0)
+    {
+        return true;
+    }
     const char *l = data();
     const char *r = rhs.data();
     return memcmp(l, r, lc) == 0;
 }
+
 inline bool string::operator==(const char *rhs) const
 {
     size_t len = strlen(rhs);
@@ -1003,110 +1010,184 @@ inline bool string::operator==(const char *rhs) const
     {
         return false;
     }
-    return memcmp(data(), rhs, size()) == 0;
+    if (len == 0)
+    {
+        return true;
+    }
+    return memcmp(data(), rhs, len) == 0;
 }
 
 inline void string::resize(size_t size)
 {
-    ensure(size + 1);
-    size_t s;
-    char *buf;
-
-    if (is_sso())
+    CXXASSERT(!is_shared());
+    if (is_shared()) [[unlikely]]
     {
-        s = stack_.size();
-        buf = stack_.buffer();
+        return;
     }
-    else
+    if (size == static_cast<size_t>(-1)) [[unlikely]]
     {
-        s = heap_.size();
-        buf = heap_.buffer();
+        return;
     }
-    if (size > s)
+    if (!ensure(size + 1)) [[unlikely]]
     {
-        memset(buf + s, 0, size - s);
+        return;
     }
 
-    if (is_sso())
+    const size_t old_size = this->size();
+    char *buf = buffer_impl();
+    if (buf == nullptr) [[unlikely]]
     {
-        stack_.set_size(size);
+        // A moved-from heap string has no storage but is still a valid empty
+        // string; resizing to zero must not write through the null buffer.
+        CXXASSERT(size == 0);
+        set_size(0);
+        return;
     }
-    else
+    if (size > old_size)
     {
-        heap_.set_size(size);
+        memset(buf + old_size, 0, size - old_size);
     }
+    set_size(size);
+    buf[size] = 0;
 }
 
 inline void string::insert_at(size_t index, const char *buf, size_t len)
 {
-    size_t s = size();
-    size_t total_size = s + len;
-    CXXASSERT(total_size >= s);
-    CXXASSERT(total_size >= len);
-    CXXASSERT(index <= s);
+    CXXASSERT(!is_shared());
+    if (is_shared() || len == 0 || buf == nullptr) [[unlikely]]
+    {
+        return;
+    }
 
-    ensure(total_size + 1);
-    char *b;
-    if (is_sso()) [[likely]]
+    const size_t s = size();
+    CXXASSERT(index <= s);
+    CXXASSERT(len <= static_cast<size_t>(-1) - s);
+    if (index > s || len > static_cast<size_t>(-1) - s) [[unlikely]]
     {
-        b = stack_.buffer();
+        return;
     }
-    else
+    const size_t total_size = s + len;
+    if (total_size == static_cast<size_t>(-1)) [[unlikely]]
     {
-        b = heap_.buffer();
+        return;
     }
+
+    // If the source aliases this string's storage, snapshot it before
+    // ensure() can reallocate (and before the shift below overwrites it).
+    char *old_buf = buffer_impl();
+    char local[128];
+    char *allocated = nullptr;
+    Allocator *temp_allocator = nullptr;
+    const char *src = buf;
+    if (old_buf != nullptr && buf >= old_buf && buf < old_buf + s)
+    {
+        if (len <= sizeof(local))
+        {
+            memcpy(local, buf, len);
+            src = local;
+        }
+        else
+        {
+            temp_allocator = current_allocator();
+            CXXASSERT(temp_allocator != nullptr);
+            if (temp_allocator == nullptr) [[unlikely]]
+            {
+                return;
+            }
+            allocated = reinterpret_cast<char *>(temp_allocator->allocate(len, 1));
+            if (allocated == nullptr) [[unlikely]]
+            {
+                return;
+            }
+            memcpy(allocated, buf, len);
+            src = allocated;
+        }
+    }
+
+    if (!ensure(total_size + 1)) [[unlikely]]
+    {
+        if (allocated != nullptr)
+        {
+            temp_allocator->deallocate(allocated);
+        }
+        return;
+    }
+
+    char *b = buffer_impl();
     memmove(b + index + len, b + index, s - index);
-    memcpy(b + index, buf, len);
+    memcpy(b + index, src, len);
     b[total_size] = 0;
-    if (is_sso()) [[likely]]
+    set_size(total_size);
+
+    if (allocated != nullptr)
     {
-        stack_.set_size(total_size);
-    }
-    else
-    {
-        heap_.set_size(total_size);
+        temp_allocator->deallocate(allocated);
     }
 }
 
-inline void string::ensure(size_t cap)
+inline bool string::ensure(size_t cap)
 {
-    if (cap > stack_.cap())
+    if (is_shared()) [[unlikely]]
     {
-        cap = select_capacity(cap);
+        return false;
     }
+
+    constexpr size_t sso_bytes = sizeof(stack_t::data_);
+
     if (is_sso()) [[likely]]
     {
-        if (cap < stack_.cap())
+        if (cap <= sso_bytes)
         {
-            return;
+            return true;
         }
-        auto size = stack_.size();
-        auto allocator = stack_.allocator();
-        auto buf = allocator->allocate(cap, 1);
-
-        memcpy(buf, stack_.buffer(), size + 1);
-
+        Allocator *allocator = stack_.allocator();
+        if (allocator == nullptr) [[unlikely]]
+        {
+            return false;
+        }
+        const size_t new_cap = select_capacity(cap) - 1;
+        char *buf = reinterpret_cast<char *>(allocator->allocate(new_cap + 1, 1));
+        if (buf == nullptr) [[unlikely]]
+        {
+            return false;
+        }
+        const size_t old_size = stack_.size();
+        memcpy(buf, stack_.buffer(), old_size + 1);
         heap_.set_allocator(allocator);
-        heap_.set_buffer(reinterpret_cast<char *>(buf));
-        heap_.set_size(size);
-        heap_.set_cap(cap);
+        heap_.set_buffer(buf);
+        heap_.set_size(old_size);
+        heap_.set_cap(new_cap);
+        return true;
     }
-    else
+
+    if (cap <= heap_.cap() + 1)
     {
-        if (cap < heap_.cap())
-        {
-            return;
-        }
-        auto allocator = heap_.allocator();
-        auto buf = allocator->allocate(cap + 1, 1);
-        auto old_buf = heap_.buffer();
-        memcpy(buf, old_buf, heap_.size());
-
-        heap_.set_buffer(reinterpret_cast<char *>(buf));
-        heap_.set_cap(cap);
-
-        allocator->deallocate(old_buf);
+        return true;
     }
+    Allocator *allocator = heap_.allocator();
+    if (allocator == nullptr) [[unlikely]]
+    {
+        return false;
+    }
+    const size_t new_cap = select_capacity(cap) - 1;
+    char *buf = reinterpret_cast<char *>(allocator->allocate(new_cap + 1, 1));
+    if (buf == nullptr) [[unlikely]]
+    {
+        return false;
+    }
+    const size_t old_size = heap_.size();
+    if (old_size != 0)
+    {
+        memcpy(buf, heap_.buffer(), old_size);
+    }
+    buf[old_size] = 0;
+    if (heap_.buffer() != nullptr)
+    {
+        allocator->deallocate(heap_.buffer());
+    }
+    heap_.set_buffer(buf);
+    heap_.set_cap(new_cap);
+    return true;
 }
 
 inline void string::free() noexcept
@@ -1116,14 +1197,17 @@ inline void string::free() noexcept
         stack_.set_size(0);
         stack_.buffer()[0] = 0;
     }
-    else if (heap_.buffer() != nullptr)
+    else
     {
-        auto allocator = heap_.allocator();
-        if (allocator != nullptr)
+        if (heap_.buffer() != nullptr)
         {
-            allocator->deallocate(heap_.buffer());
+            Allocator *allocator = heap_.allocator();
+            if (allocator != nullptr)
+            {
+                allocator->deallocate(heap_.buffer());
+            }
+            heap_.set_buffer(nullptr);
         }
-        heap_.set_buffer(nullptr);
         heap_.set_size(0);
         heap_.set_cap(0);
     }
@@ -1133,26 +1217,30 @@ inline void string::copy(const string &rhs)
 {
     if (rhs.is_sso()) [[likely]]
     {
-        this->stack_ = rhs.stack_;
+        stack_ = rhs.stack_;
+        return;
     }
-    else
+
+    Allocator *allocator = rhs.heap_.allocator();
+    if (allocator == nullptr) [[unlikely]]
     {
-        auto a = rhs.heap_.allocator();
-        size_t size = rhs.heap_.size();
-        size_t cap = rhs.heap_.cap();
-        heap_.set_allocator(a);
-        heap_.set_size(size);
-        if (a == nullptr) [[unlikely]] // shared string
-        {
-            heap_.set_buffer(const_cast<char *>(rhs.heap_.buffer()));
-        }
-        else
-        {
-            stack_.init();
-            stack_.set_allocator(a);
-            append_buffer(rhs.heap_.buffer(), size);
-        }
-        heap_.set_cap(cap);
+        // Shared (literal / view) string: keep it shared.  A copy of a
+        // shared string stays read-only, which is intentional.
+        heap_.init();
+        heap_.set_allocator(nullptr);
+        heap_.set_buffer(const_cast<char *>(rhs.heap_.buffer()));
+        heap_.set_size(rhs.heap_.size());
+        heap_.set_cap(rhs.heap_.cap());
+        return;
+    }
+
+    stack_.init();
+    stack_.set_allocator(allocator);
+    stack_.buffer()[0] = 0;
+    const size_t rhs_size = rhs.heap_.size();
+    if (rhs_size != 0)
+    {
+        append_buffer(rhs.heap_.buffer(), rhs_size);
     }
 }
 
@@ -1160,54 +1248,64 @@ inline void string::move(string &&rhs) noexcept
 {
     if (rhs.is_sso()) [[likely]]
     {
-        this->stack_ = rhs.stack_;
+        stack_ = rhs.stack_;
         rhs.stack_.set_size(0);
-        rhs.stack_.buffer()[0] = 0; // end \0
+        rhs.stack_.buffer()[0] = 0;
     }
     else
     {
-        this->heap_ = rhs.heap_;
+        heap_ = rhs.heap_;
         rhs.heap_.set_size(0);
         rhs.heap_.set_buffer(nullptr);
         rhs.heap_.set_cap(0);
     }
 }
+
 inline void string::init(Allocator *allocator, const char *str, int len)
 {
-    if (len < 0) [[unlikely]]
-    {
-        len = strlen(str);
-    }
+    const size_t length = str == nullptr ? 0 : (len < 0 ? strlen(str) : static_cast<size_t>(len));
 
     stack_.init();
     stack_.set_allocator(allocator);
+    stack_.buffer()[0] = 0;
 
-    append_buffer(str, len);
+    if (length != 0)
+    {
+        CXXASSERT(str != nullptr);
+        append_buffer(str, length);
+    }
 }
 
-inline void string::init_lit(const char *str)
+inline void string::init_lit(const char *str, size_t len)
 {
+    if (str == nullptr)
+    {
+        len = 0;
+    }
     heap_.init();
-    size_t l = strlen(str);
     heap_.set_allocator(nullptr);
-    heap_.set_size(l);
-    heap_.set_cap(l + 1);
-    // readonly string
     heap_.set_buffer(const_cast<char *>(str));
+    heap_.set_size(len);
+    heap_.set_cap(len);
 }
 
 inline string string::replace_n(const_string_view source, const_string_view target, size_t n) const
 {
-    Allocator *a;
-    if (is_sso()) [[likely]]
+    Allocator *allocator = current_allocator();
+    if (allocator == nullptr) [[unlikely]]
     {
-        a = stack_.allocator();
+        // Shared strings have no allocator and cannot produce an owned
+        // replacement; preserve the read-only value instead of crashing.
+        return *this;
     }
-    else
+    if (source.size() == 0) [[unlikely]]
     {
-        a = heap_.allocator();
+        // Replacing an empty pattern is undefined for the previous
+        // implementation (it appended forever); treat it as a no-op.
+        return *this;
     }
-    string str(a);
+
+    string str(allocator);
 
     const_string_view sv = view();
     const auto e = sv.end();
@@ -1240,7 +1338,7 @@ inline string &operator<<(string &s, int val)
     auto len = int2str(span(buf, sizeof(buf) - 1), val);
     if (len.has_value())
     {
-        s.append_buffer(buf, len.value());
+        s.append_buffer(buf, *len);
     }
     return s;
 }
@@ -1251,7 +1349,7 @@ inline string &operator<<(string &s, unsigned int val)
     auto len = uint2str(span(buf, sizeof(buf) - 1), val);
     if (len.has_value())
     {
-        s.append_buffer(buf, len.value());
+        s.append_buffer(buf, *len);
     }
     return s;
 }
@@ -1262,7 +1360,7 @@ inline string &operator<<(string &s, uint64_t val)
     auto len = uint642str(span(buf, sizeof(buf) - 1), val);
     if (len.has_value())
     {
-        s.append_buffer(buf, len.value());
+        s.append_buffer(buf, *len);
     }
     return s;
 }
@@ -1273,24 +1371,24 @@ inline string &operator<<(string &s, int64_t val)
     auto len = int642str(span(buf, sizeof(buf) - 1), val);
     if (len.has_value())
     {
-        s.append_buffer(buf, len.value());
+        s.append_buffer(buf, *len);
     }
     return s;
 }
 
 template <> struct hasher<string>
 {
-    size_t operator()(const string &t) { return detail::murmur_hash2_64(t.data(), t.size(), 0); }
+    size_t operator()(const string &t) const { return detail::murmur_hash2_64(t.data(), t.size(), 0); }
 };
 
 template <> struct hasher<string_view>
 {
-    size_t operator()(const string &t) { return detail::murmur_hash2_64(t.data(), t.size(), 0); }
+    size_t operator()(const string_view &t) const { return detail::murmur_hash2_64(t.data(), t.size(), 0); }
 };
 
 template <> struct hasher<const_string_view>
 {
-    size_t operator()(const string &t) { return detail::murmur_hash2_64(t.data(), t.size(), 0); }
+    size_t operator()(const const_string_view &t) const { return detail::murmur_hash2_64(t.data(), t.size(), 0); }
 };
 
 } // namespace freelibcxx

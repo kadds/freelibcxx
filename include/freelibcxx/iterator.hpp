@@ -1,4 +1,5 @@
 #pragma once
+#include "freelibcxx/assert.hpp"
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -7,28 +8,22 @@
 namespace freelibcxx
 {
 template <typename T, typename E>
-concept for_each_container = requires(T t)
-{
+concept for_each_container = requires(T t) {
     t.begin();
     t.end();
 };
 
 template <typename T>
-concept forward_iterator = requires(T t)
-{
-    ++t;
-};
+concept forward_iterator = requires(T t) { ++t; };
 
 template <typename T>
-concept bidirectional_iterator = requires(T t)
-{
+concept bidirectional_iterator = requires(T t) {
     ++t;
     --t;
 };
 
 template <typename T>
-concept random_access_iterator = requires(T t)
-{
+concept random_access_iterator = requires(T t) {
     ++t;
     --t;
     t[0];
@@ -38,21 +33,17 @@ template <typename T>
 concept must_forward_iterator = forward_iterator<T> && !bidirectional_iterator<T>;
 
 template <typename T, typename C>
-concept check_fn = requires(T t, C c)
-{
-    t(c);
-};
+concept check_fn = requires(T t, C c) { t(c); };
 
 template <typename T, typename C>
-concept check_random_fn = requires(T t, C c)
-{
+concept check_random_fn = requires(T t, C c) {
     t.offset_of(c);
     t[-1];
     t[1];
 };
 
 template <typename C, typename Val, typename Next>
-requires check_fn<Val, C> && check_fn<Next, C>
+    requires check_fn<Val, C> && check_fn<Next, C>
 class base_forward_iterator
 {
   private:
@@ -64,19 +55,16 @@ class base_forward_iterator
     {
     }
 
-    template <typename CV>
-    requires std::is_pointer_v<CV>
-    explicit base_forward_iterator(C c)
-        : current(c)
-    {
-    }
-
   public:
     C &get() { return current; }
+    const C &get() const { return current; }
 
     auto &operator*() { return *Val()(current); }
+    const auto &operator*() const { return *Val()(current); }
     auto operator&() { return Val()(current); }
+    auto operator&() const { return Val()(current); }
     auto operator->() { return Val()(current); }
+    auto operator->() const { return Val()(current); }
 
     base_forward_iterator operator++(int)
     {
@@ -89,7 +77,7 @@ class base_forward_iterator
         current = Next()(current);
         return *this;
     }
-    base_forward_iterator next()
+    base_forward_iterator next() const
     {
         auto s = *this;
         s.current = Next()(current);
@@ -102,7 +90,7 @@ class base_forward_iterator
 };
 
 template <typename C, typename Val, typename Prev, typename Next>
-requires check_fn<Val, C> && check_fn<Prev, C> && check_fn<Next, C>
+    requires check_fn<Val, C> && check_fn<Prev, C> && check_fn<Next, C>
 class base_bidirectional_iterator
 {
   private:
@@ -114,19 +102,16 @@ class base_bidirectional_iterator
     {
     }
 
-    template <typename CV>
-    requires std::is_pointer_v<CV>
-    explicit base_bidirectional_iterator(C c)
-        : current(c)
-    {
-    }
-
   public:
     C &get() { return current; }
+    const C &get() const { return current; }
 
     auto &operator*() { return *Val()(current); }
+    const auto &operator*() const { return *Val()(current); }
     auto operator&() { return Val()(current); }
+    auto operator&() const { return Val()(current); }
     auto operator->() { return Val()(current); }
+    auto operator->() const { return Val()(current); }
     base_bidirectional_iterator operator--(int)
     {
         auto old = *this;
@@ -139,7 +124,7 @@ class base_bidirectional_iterator
         return *this;
     }
 
-    base_bidirectional_iterator prev()
+    base_bidirectional_iterator prev() const
     {
         auto s = *this;
         s.current = Prev()(current);
@@ -157,7 +142,7 @@ class base_bidirectional_iterator
         current = Next()(current);
         return *this;
     }
-    base_bidirectional_iterator next()
+    base_bidirectional_iterator next() const
     {
         auto s = *this;
         s.current = Next()(current);
@@ -170,7 +155,7 @@ class base_bidirectional_iterator
 };
 
 template <typename C, typename Val, typename Random>
-requires check_fn<Val, C> && check_random_fn<Random, C>
+    requires check_fn<Val, C> && check_random_fn<Random, C>
 class base_random_access_iterator
 {
   private:
@@ -182,19 +167,17 @@ class base_random_access_iterator
     {
     }
 
-    template <typename CV>
-    requires std::is_pointer_v<CV>
-    explicit base_random_access_iterator(C c)
-        : current(c)
-    {
-    }
-
   public:
     C &get() { return current; }
+    const C &get() const { return current; }
 
     auto &operator*() { return *Val()(current); }
+    const auto &operator*() const { return *Val()(current); }
     auto operator&() { return Val()(current); }
+    auto operator&() const { return Val()(current); }
     auto operator->() { return Val()(current); }
+    auto operator->() const { return Val()(current); }
+
     base_random_access_iterator operator--(int)
     {
         auto old = *this;
@@ -209,11 +192,10 @@ class base_random_access_iterator
         return *this;
     }
 
-    base_random_access_iterator prev()
+    base_random_access_iterator prev() const
     {
         Random r(current);
-        auto s = base_random_access_iterator(r[-1]);
-        return s;
+        return base_random_access_iterator(r[-1]);
     }
 
     base_random_access_iterator operator++(int)
@@ -229,23 +211,26 @@ class base_random_access_iterator
         current = r[1];
         return *this;
     }
-    base_random_access_iterator next()
+    base_random_access_iterator next() const
     {
         Random r(current);
-        auto s = base_random_access_iterator(r[1]);
-        return s;
+        return base_random_access_iterator(r[1]);
     }
 
     bool operator==(const base_random_access_iterator &it) const { return current == it.current; }
 
     bool operator!=(const base_random_access_iterator &it) const { return !operator==(it); }
+    bool operator<(const base_random_access_iterator &it) const { return current < it.current; }
+    bool operator<=(const base_random_access_iterator &it) const { return current <= it.current; }
+    bool operator>(const base_random_access_iterator &it) const { return current > it.current; }
+    bool operator>=(const base_random_access_iterator &it) const { return current >= it.current; }
 
-    base_random_access_iterator operator+(ptrdiff_t index)
+    base_random_access_iterator operator+(ptrdiff_t index) const
     {
         Random r(current);
         return base_random_access_iterator(r[index]);
     }
-    base_random_access_iterator operator-(ptrdiff_t index)
+    base_random_access_iterator operator-(ptrdiff_t index) const
     {
         Random r(current);
         return base_random_access_iterator(r[-index]);
@@ -263,21 +248,22 @@ class base_random_access_iterator
         return *this;
     }
 
-    ptrdiff_t operator-(base_random_access_iterator to)
+    ptrdiff_t operator-(const base_random_access_iterator &to) const
     {
         Random r(current);
         return r.offset_of(to.current);
     }
 
-    C &operator[](ptrdiff_t index)
+    auto &operator[](ptrdiff_t index) const
     {
         Random r(current);
-        return r[index];
+        return *(r[index]);
     }
 };
 
 template <typename T>
-requires must_forward_iterator<T> T previous_iterator(T beg, T target)
+    requires must_forward_iterator<T>
+T previous_iterator(T beg, T target)
 {
     CXXASSERT(beg != target);
     T prev = beg;
@@ -290,23 +276,26 @@ requires must_forward_iterator<T> T previous_iterator(T beg, T target)
 }
 
 template <typename T>
-requires forward_iterator<T> T previous_iterator(T beg, T target)
+    requires forward_iterator<T>
+T previous_iterator(T beg, T target)
 {
     CXXASSERT(beg != target);
     return --target;
 }
 
 template <typename T>
-requires forward_iterator<T> T next_iterator(T end, T target)
+    requires forward_iterator<T>
+T next_iterator(T end, T target)
 {
     CXXASSERT(end != target);
     return ++target;
 }
 
 template <typename T>
-requires forward_iterator<T> T go_iterator(T begin, size_t count)
+    requires forward_iterator<T>
+T go_iterator(T begin, size_t count)
 {
-    for (int i = 0; i < count; i++)
+    for (size_t i = 0; i < count; i++)
     {
         begin++;
     }

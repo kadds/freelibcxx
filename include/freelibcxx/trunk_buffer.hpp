@@ -1,11 +1,16 @@
 #pragma once
 #include "freelibcxx/allocator.hpp"
+#include "freelibcxx/assert.hpp"
 #include "freelibcxx/extern.hpp"
-#include <atomic>
+#include "freelibcxx/utils.hpp"
+#include <cstddef>
 
 namespace freelibcxx
 {
-/// read : write = 1 : N, linked ring buffer
+/// A fixed ring of trunks.  Designed for one reader and one writer: write()
+/// may be called by a single producer and read_buffer() by a single consumer.
+/// The buffer returned by read_buffer() stays valid until the next call to
+/// read_buffer() or destroy().
 class trunk_buffer
 {
   public:
@@ -26,134 +31,159 @@ class trunk_buffer
   private:
     size_t trunk_size_;
     size_t max_trunk_count_;
-    std::atomic_ulong count_;
+    size_t trunk_count_;
 
     Allocator *node_allocator_;
     Allocator *allocator_;
     strategy full_strategy_;
 
-    trunk *read_trunk_, *write_trunk_;
+    trunk *trunks_;
+    size_t read_idx_;
+    size_t write_idx_;
 
   public:
     trunk_buffer(size_t trunk_size, size_t max_trunk_count, strategy full_strategy, Allocator *list_node_allocator,
                  Allocator *trunk_allocator);
+
+    ~trunk_buffer();
+
+    trunk_buffer(const trunk_buffer &) = delete;
+    trunk_buffer &operator=(const trunk_buffer &) = delete;
 
     size_t write(const std::byte *buffer, size_t size);
 
     std::byte *read_buffer(size_t *read_size);
 
   private:
-    trunk *new_trunk();
-    void delete_trunk(trunk *t);
+    void advance_reader();
 };
 
 inline trunk_buffer::trunk_buffer(size_t trunk_size, size_t max_trunk_count, strategy full_strategy,
                                   Allocator *list_node_allocator, Allocator *trunk_allocator)
-    : trunk_size_(trunk_size)
-    , max_trunk_count_(max_trunk_count)
-    , count_(0)
+    : trunk_size_(trunk_size == 0 ? 1 : trunk_size)
+    , max_trunk_count_(max_trunk_count == 0 ? 1 : max_trunk_count)
+    , trunk_count_(0)
     , node_allocator_(list_node_allocator)
     , allocator_(trunk_allocator)
     , full_strategy_(full_strategy)
+    , trunks_(nullptr)
+    , read_idx_(0)
+    , write_idx_(0)
 {
-    trunk *tk = new_trunk();
-    read_trunk_ = tk;
-    write_trunk_ = tk;
+    trunks_ = reinterpret_cast<trunk *>(node_allocator_->allocate(sizeof(trunk) * max_trunk_count_, alignof(trunk)));
+    if (trunks_ == nullptr) [[unlikely]]
+    {
+        max_trunk_count_ = 0;
+        return;
+    }
+    for (; trunk_count_ < max_trunk_count_; trunk_count_++)
+    {
+        trunk &t = trunks_[trunk_count_];
+        t.buffer = reinterpret_cast<std::byte *>(allocator_->allocate(trunk_size_, 1));
+        t.offset = 0;
+        t.size = 0;
+        t.next = nullptr;
+        if (t.buffer == nullptr) [[unlikely]]
+        {
+            break;
+        }
+    }
+    if (trunk_count_ == 0) [[unlikely]]
+    {
+        max_trunk_count_ = 0;
+    }
+}
+
+inline trunk_buffer::~trunk_buffer()
+{
+    if (trunks_ == nullptr)
+    {
+        return;
+    }
+    for (size_t i = 0; i < trunk_count_; i++)
+    {
+        if (trunks_[i].buffer != nullptr)
+        {
+            allocator_->deallocate(trunks_[i].buffer);
+        }
+    }
+    node_allocator_->deallocate(trunks_);
+}
+
+inline void trunk_buffer::advance_reader()
+{
+    while (read_idx_ != write_idx_ && trunks_[read_idx_].offset == trunks_[read_idx_].size)
+    {
+        read_idx_ = (read_idx_ + 1) % trunk_count_;
+    }
 }
 
 inline size_t trunk_buffer::write(const std::byte *buffer, size_t size)
 {
-    size_t cur_write = 0;
-    while (cur_write < size)
+    if (trunk_count_ == 0 || size == 0) [[unlikely]]
     {
-        size_t ws = write_trunk_->size;
-        if (ws == trunk_size_) [[unlikely]]
+        return 0;
+    }
+
+    advance_reader();
+
+    size_t written = 0;
+    while (written < size)
+    {
+        trunk &current = trunks_[write_idx_];
+        if (current.size == trunk_size_)
         {
-            // new trunk
-            if (count_ == max_trunk_count_) [[unlikely]]
+            size_t next = (write_idx_ + 1) % trunk_count_;
+            if (next == read_idx_)
             {
-                if (full_strategy_ == strategy::discard)
+                if (full_strategy_ == strategy::no_wait) [[unlikely]]
+                {
+                    return written;
+                }
+                if (full_strategy_ == strategy::discard) [[unlikely]]
                 {
                     return size;
                 }
-                else if (full_strategy_ == strategy::rewrite)
-                {
-                }
-                else if (full_strategy_ == strategy::no_wait)
-                {
-                    return cur_write;
-                }
+                // rewrite: drop the oldest trunk (including any unread data)
+                read_idx_ = (read_idx_ + 1) % trunk_count_;
             }
-            trunk *tk = write_trunk_->next;
-            if (tk == nullptr)
-            {
-                tk = new_trunk();
-                write_trunk_->next = tk;
-            }
-            write_trunk_ = tk;
-            ws = tk->size;
-            tk->size = 0;
-            tk->offset = 0;
+            write_idx_ = (write_idx_ + 1) % trunk_count_;
+            trunk &next_trunk = trunks_[write_idx_];
+            next_trunk.offset = 0;
+            next_trunk.size = 0;
         }
-        size_t rest = trunk_size_ - ws;
-        if (size - cur_write < rest)
-        {
-            rest = size - cur_write;
-        }
-        memcpy(write_trunk_->buffer + ws, buffer, rest);
-        write_trunk_->size += rest;
-        cur_write += rest;
+
+        trunk &target = trunks_[write_idx_];
+        const size_t space = trunk_size_ - target.size;
+        const size_t chunk = min(space, size - written);
+        memcpy(target.buffer + target.size, buffer + written, chunk);
+        target.size += chunk;
+        written += chunk;
     }
-    if (read_trunk_ == nullptr)
-    {
-        read_trunk_ = write_trunk_;
-    }
-    return cur_write;
+    return written;
 }
 
-inline std::byte *trunk_buffer::read_buffer(size_t *size)
+inline std::byte *trunk_buffer::read_buffer(size_t *read_size)
 {
-    if (read_trunk_ == nullptr) [[unlikely]]
+    if (trunk_count_ == 0) [[unlikely]]
     {
-        *size = 0;
+        *read_size = 0;
         return nullptr;
     }
-    std::byte *buffer;
-    size_t off = read_trunk_->offset;
-    *size = read_trunk_->size - off;
-    buffer = read_trunk_->buffer + off;
 
-    read_trunk_->offset = *size + off;
+    advance_reader();
 
-    if (read_trunk_->offset == trunk_size_)
+    trunk &current = trunks_[read_idx_];
+    if (current.offset == current.size)
     {
-        auto cur = read_trunk_;
-        read_trunk_ = read_trunk_->next;
-
-        trunk *ft;
-        do
-        {
-            ft = write_trunk_->next;
-            cur->next = write_trunk_->next;
-        } while (__sync_val_compare_and_swap(&write_trunk_->next, ft, cur) != ft);
+        *read_size = 0;
+        return nullptr;
     }
+
+    std::byte *buffer = current.buffer + current.offset;
+    *read_size = current.size - current.offset;
+    current.offset = current.size;
     return buffer;
-}
-
-inline trunk_buffer::trunk *trunk_buffer::new_trunk()
-{
-    trunk *tk = (trunk *)node_allocator_->allocate(sizeof(trunk), alignof(trunk));
-    tk->buffer = (std::byte *)allocator_->allocate(trunk_size_, 1);
-    tk->next = nullptr;
-    count_++;
-    return tk;
-}
-
-inline void trunk_buffer::delete_trunk(trunk_buffer::trunk *t)
-{
-    count_--;
-    allocator_->deallocate(t->buffer);
-    node_allocator_->deallocate(t);
 }
 
 } // namespace freelibcxx

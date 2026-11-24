@@ -36,17 +36,20 @@ template <typename T> class span
     }
 
     template <typename U>
-    requires std::is_same_v<std::remove_cv_t<T>, U> span(const span<U> &rhs)
+        requires std::is_same_v<std::remove_cv_t<T>, U>
+    span(const span<U> &rhs)
         : ptr_(reinterpret_cast<T *>(rhs.ptr_))
         , size_(rhs.size_)
     {
     }
 
     template <typename U>
-    requires std::is_same_v<std::remove_cv_t<T>, U> span &operator=(const span<U> &rhs)
+        requires std::is_same_v<std::remove_cv_t<T>, U>
+    span &operator=(const span<U> &rhs)
     {
         ptr_ = reinterpret_cast<T *>(rhs.ptr_);
         size_ = rhs.size_;
+        return *this;
     }
 
     span(T *ptr, size_t size)
@@ -57,8 +60,8 @@ template <typename T> class span
 
     span subspan(size_t pos, size_t size)
     {
-        CXXASSERT(pos + size <= size_);
-        CXXASSERT(pos < size_);
+        CXXASSERT(pos <= size_);
+        CXXASSERT(size <= size_ - pos);
 
         return span(ptr_ + pos, size);
     }
@@ -73,9 +76,7 @@ template <typename T> class span
     size_t size() const { return size_; }
     T *get() const { return ptr_; }
 
-    T &operator[](size_t index) { return ptr_[index]; }
-
-    T operator[](size_t index) const { return ptr_[index]; }
+    T &operator[](size_t index) const { return ptr_[index]; }
 
   private:
     T *ptr_;

@@ -17,14 +17,14 @@ template <typename E> class base_vector
 {
     template <typename N> struct value_fn
     {
-        N operator()(N val) { return val; }
+        N operator()(N val) const { return val; }
     };
 
     template <typename N> struct random_fn
     {
-        N operator[](ptrdiff_t index) { return val_ + index; }
+        N operator[](ptrdiff_t index) const { return val_ + index; }
 
-        ptrdiff_t offset_of(N val) { return val_ - val; }
+        ptrdiff_t offset_of(N val) const { return val_ - val; }
 
         N val_;
         random_fn(N val)
@@ -51,7 +51,10 @@ template <typename E> class base_vector
     base_vector(Allocator *allocator, std::initializer_list<E> ilist)
         : base_vector(allocator)
     {
-        recapacity(ilist.size());
+        if (!ensure(ilist.size()))
+        {
+            return;
+        }
         size_t i = 0;
         for (const E &a : ilist)
         {
@@ -86,7 +89,10 @@ template <typename E> class base_vector
 
     template <typename... Args> iterator push_back(Args &&...args)
     {
-        ensure(count_ + 1);
+        if (!ensure(count_ + 1)) [[unlikely]]
+        {
+            return end();
+        }
         new (buffer_ + count_) E(std::forward<Args>(args)...);
         count_++;
         return iterator(buffer_ + count_ - 1);
@@ -145,33 +151,51 @@ template <typename E> class base_vector
     template <typename... Args> iterator insert_at(size_t index, Args &&...args)
     {
         CXXASSERT(index <= count_);
-        ensure(count_ + 1);
-        if (count_ > 0) [[likely]]
+        if (index > count_) [[unlikely]]
         {
-            if constexpr (std::is_nothrow_move_constructible_v<E>)
+            return end();
+        }
+
+        // Inserting at the end must not build the temporary element that the
+        // shifting algorithm uses below: it would move the old last element
+        // out of the vector and then overwrite the temporary without
+        // destroying it.
+        if (index == count_)
+        {
+            if (!ensure(count_ + 1)) [[unlikely]]
             {
-                new (buffer_ + count_) E(std::move(buffer_[count_ - 1]));
+                return end();
+            }
+            new (buffer_ + count_) E(std::forward<Args>(args)...);
+            count_++;
+            return iterator(buffer_ + index);
+        }
+
+        if (!ensure(count_ + 1)) [[unlikely]]
+        {
+            return end();
+        }
+
+        if constexpr (std::is_nothrow_move_constructible_v<E>)
+        {
+            new (buffer_ + count_) E(std::move(buffer_[count_ - 1]));
+        }
+        else
+        {
+            new (buffer_ + count_) E(buffer_[count_ - 1]);
+        }
+        for (size_t i = count_ - 1; i > index; i--)
+        {
+            if constexpr (std::is_nothrow_move_assignable_v<E>)
+            {
+                buffer_[i] = std::move(buffer_[i - 1]);
             }
             else
             {
-                new (buffer_ + count_) E(buffer_[count_ - 1]);
-            }
-            for (size_t i = count_ - 1; i > index; i--)
-            {
-                if constexpr (std::is_nothrow_move_assignable_v<E>)
-                {
-                    buffer_[i] = std::move(buffer_[i - 1]);
-                }
-                else
-                {
-                    buffer_[i] = buffer_[i - 1];
-                }
+                buffer_[i] = buffer_[i - 1];
             }
         }
-        if (index < count_)
-        {
-            buffer_[index].~E();
-        }
+        buffer_[index].~E();
 
         new (buffer_ + index) E(std::forward<Args>(args)...);
         count_++;
@@ -227,6 +251,8 @@ template <typename E> class base_vector
 
     E &operator[](size_t index) { return at(index); }
 
+    const E &operator[](size_t index) const { return at(index); }
+
     void fitcapacity() { recapacity(count_); }
 
     void expand(size_t element_count, E &&val)
@@ -234,7 +260,10 @@ template <typename E> class base_vector
         if (element_count <= count_) [[unlikely]]
             return;
 
-        ensure(element_count);
+        if (!ensure(element_count)) [[unlikely]]
+        {
+            return;
+        }
         for (size_t i = count_; i < element_count; i++)
         {
             new (&buffer_[i]) E(val);
@@ -245,8 +274,12 @@ template <typename E> class base_vector
 
     void shrink(size_t element_count)
     {
-        if (element_count > count_) [[unlikely]]
+        // Shrinking below size() would make recapacity() copy more elements
+        // than the new allocation can hold.
+        if (element_count < count_) [[unlikely]]
+        {
             return;
+        }
         recapacity(element_count);
     }
 
@@ -263,6 +296,10 @@ template <typename E> class base_vector
     void truncate(size_t size)
     {
         CXXASSERT(size <= count_);
+        if (size > count_) [[unlikely]]
+        {
+            return;
+        }
         for (size_t i = size; i < count_; i++)
         {
             buffer_[i].~E();
@@ -272,7 +309,12 @@ template <typename E> class base_vector
 
     void remove_n_at(size_t index, size_t n)
     {
-        CXXASSERT(index >= 0 && index + n <= count_);
+        CXXASSERT(index <= count_);
+        CXXASSERT(n <= count_ - index);
+        if (index > count_ || n > count_ - index) [[unlikely]]
+        {
+            return;
+        }
 
         for (size_t i = index + n; i < count_; i++)
         {
@@ -286,20 +328,25 @@ template <typename E> class base_vector
             }
         }
 
-        for (size_t i = 1; i <= n; i++)
+        // Destroy the trailing n elements (the old moved-from/copied-from
+        // objects), not the same object n times.
+        for (size_t i = count_ - n; i < count_; i++)
         {
-            buffer_[count_ - n].~E();
+            buffer_[i].~E();
         }
 
         count_ -= n;
     }
 
-    /// remove current iter
+    /// remove the range [beg, end)
     iterator remove(iterator beg, iterator end)
     {
         size_t index = beg.get() - buffer_;
         size_t end_index = end.get() - buffer_;
-        return remove_at(index, end_index);
+        CXXASSERT(index <= end_index);
+        CXXASSERT(end_index <= count_);
+        remove_n_at(index, end_index - index);
+        return begin() + index;
     }
 
     void clear() { truncate(0); }
@@ -308,12 +355,13 @@ template <typename E> class base_vector
 
     const E *data() const { return buffer_; }
 
-    void ensure(size_t new_cap)
+    bool ensure(size_t new_cap)
     {
-        if (new_cap > cap_)
+        if (new_cap <= cap_)
         {
-            recapacity(select_capacity(new_cap));
+            return true;
         }
+        return recapacity(select_capacity(new_cap));
     }
 
   private:
@@ -324,8 +372,9 @@ template <typename E> class base_vector
             truncate(0);
             allocator_->deallocate(buffer_);
             buffer_ = nullptr;
-            cap_ = 0;
         }
+        count_ = 0;
+        cap_ = 0;
     }
 
     void move(base_vector &&rhs) noexcept
@@ -341,31 +390,47 @@ template <typename E> class base_vector
 
     void copy(const base_vector &rhs)
     {
+        count_ = 0;
+        cap_ = 0;
+        buffer_ = nullptr;
+        allocator_ = rhs.allocator_;
+        if (rhs.count_ == 0)
+        {
+            return;
+        }
+        buffer_ = reinterpret_cast<E *>(allocator_->allocate(rhs.count_ * sizeof(E), alignof(E)));
+        if (buffer_ == nullptr) [[unlikely]]
+        {
+            return;
+        }
+        for (size_t i = 0; i < rhs.count_; i++)
+        {
+            new (buffer_ + i) E(rhs.buffer_[i]);
+        }
         count_ = rhs.count_;
         cap_ = rhs.count_;
-        allocator_ = rhs.allocator_;
-        if (count_ != 0)
-        {
-            buffer_ = reinterpret_cast<E *>(allocator_->allocate(count_ * sizeof(E), alignof(E)));
-            for (size_t i = 0; i < count_; i++)
-            {
-                new (buffer_ + i) E(rhs.buffer_[i]);
-            }
-        }
-        else
-        {
-            buffer_ = nullptr;
-        }
     }
 
-    void recapacity(size_t cap)
+    bool recapacity(size_t cap)
     {
         if (cap == cap_)
-            return;
+        {
+            return true;
+        }
+        if (cap < count_) [[unlikely]]
+        {
+            return false;
+        }
 
-        E *buffer = reinterpret_cast<E *>(allocator_->allocate(cap * sizeof(E), alignof(E)));
-        if (buffer == nullptr)
-            return;
+        E *buffer = nullptr;
+        if (cap != 0)
+        {
+            buffer = reinterpret_cast<E *>(allocator_->allocate(cap * sizeof(E), alignof(E)));
+            if (buffer == nullptr) [[unlikely]]
+            {
+                return false;
+            }
+        }
 
         for (size_t i = 0; i < count_; i++)
         {
@@ -384,6 +449,7 @@ template <typename E> class base_vector
             allocator_->deallocate(buffer_);
         buffer_ = buffer;
         cap_ = cap;
+        return true;
     }
 
   private:

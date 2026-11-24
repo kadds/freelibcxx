@@ -52,13 +52,14 @@ inline void format_fixed(span<char> &buf, int fix, uint64_t val)
     if (len < fix)
     {
         auto prefix = fix - len;
-        memmove(buf.get() + prefix, buf.get(), len);
+        memmove(buf.get() + prefix, buf.get(), static_cast<size_t>(len));
         for (auto i = 0; i < prefix; i++)
         {
             buf[i] = '0';
         }
+        len = fix;
     }
-    buf = buf.subspan(0, fix);
+    buf = buf.subspan(0, static_cast<size_t>(len));
 }
 
 // from http://howardhinnant.github.io/date_algorithms.html
@@ -182,7 +183,8 @@ inline span<char> tm_t::format(span<char> buf, const char *format)
         }
         if (len < fmt_span.size())
         {
-            return buf;
+            // Report only the bytes that were actually written.
+            return buf.subspan(0, static_cast<size_t>(buf.size() - len));
         }
 
         memcpy(b, fmt_span.get(), fmt_span.size());
@@ -211,42 +213,42 @@ inline optional<tm_t> tm_t::from(span<const char> buf, const char *format)
                 span = ::freelibcxx::span(b, 4);
                 if (auto v = str2uint64(span); v.has_value())
                 {
-                    t.year = v.value();
+                    t.year = *v;
                     break;
                 }
                 return nullopt;
             case 'm':
                 if (auto v = str2uint64(span); v.has_value())
                 {
-                    t.month = v.value() - 1;
+                    t.month = *v - 1;
                     break;
                 }
                 return nullopt;
             case 'd':
                 if (auto v = str2uint64(span); v.has_value())
                 {
-                    t.mday = v.value();
+                    t.mday = *v;
                     break;
                 }
                 return nullopt;
             case 'H':
                 if (auto v = str2uint64(span); v.has_value())
                 {
-                    t.hours = v.value();
+                    t.hours = *v;
                     break;
                 }
                 return nullopt;
             case 'M':
                 if (auto v = str2uint64(span); v.has_value())
                 {
-                    t.minutes = v.value();
+                    t.minutes = *v;
                     break;
                 }
                 return nullopt;
             case 'S':
                 if (auto v = str2uint64(span); v.has_value())
                 {
-                    t.seconds = v.value();
+                    t.seconds = *v;
                     break;
                 }
                 return nullopt;
@@ -278,7 +280,7 @@ inline optional<tm_t> tm_t::from(span<const char> buf, const char *format)
         {
             return nullopt;
         }
-        t.yday = detail::cv_leap_month_table[t.month] + t.mday;
+        t.yday = static_cast<uint16_t>(detail::cv_leap_month_table[t.month] + t.mday - 1);
     }
     else
     {
@@ -286,10 +288,16 @@ inline optional<tm_t> tm_t::from(span<const char> buf, const char *format)
         {
             return nullopt;
         }
-        t.yday = detail::cv_month_table[t.month] + t.mday;
+        t.yday = static_cast<uint16_t>(detail::cv_month_table[t.month] + t.mday - 1);
     }
 
-    t.wday = detail::weekday_from_days(t.to_posix_seconds() / (60 * 60 * 24));
+    const int64_t seconds = t.to_posix_seconds();
+    int64_t days = seconds / (60 * 60 * 24);
+    if (seconds % (60 * 60 * 24) < 0)
+    {
+        --days;
+    }
+    t.wday = static_cast<uint8_t>(detail::weekday_from_days(days));
     return t;
 }
 
@@ -323,20 +331,38 @@ inline optional<tm_t> tm_t::from_posix_seconds(int64_t timestamp)
     tm_t t;
 
     const int64_t timestamp_per_day = 60 * 60 * 24;
-    const int64_t total_days = timestamp / timestamp_per_day;
-    const int64_t secs = timestamp % timestamp_per_day;
+    int64_t total_days = timestamp / timestamp_per_day;
+    int64_t secs = timestamp % timestamp_per_day;
+    if (secs < 0)
+    {
+        secs += timestamp_per_day;
+        total_days -= 1;
+    }
 
     const auto [y, m, d] = detail::civil_from_days(total_days);
-    int wday = detail::weekday_from_days(total_days);
+    if (y < 0 || y > 65535) [[unlikely]]
+    {
+        return nullopt;
+    }
+    const int wday = static_cast<int>(detail::weekday_from_days(total_days));
 
-    t.year = y;
-    t.month = m - 1;
-    t.mday = d;
+    t.year = static_cast<uint16_t>(y);
+    t.month = static_cast<uint8_t>(m - 1);
+    t.mday = static_cast<uint8_t>(d);
 
-    t.seconds = secs % 60;
-    t.minutes = (secs / 60) % 60;
-    t.hours = secs / (60 * 60);
-    t.wday = wday;
+    t.seconds = static_cast<uint8_t>(secs % 60);
+    t.minutes = static_cast<uint8_t>((secs / 60) % 60);
+    t.hours = static_cast<uint8_t>(secs / (60 * 60));
+    t.wday = static_cast<uint8_t>(wday);
+
+    if (detail::is_leap(y))
+    {
+        t.yday = static_cast<uint16_t>(detail::cv_leap_month_table[t.month] + t.mday - 1);
+    }
+    else
+    {
+        t.yday = static_cast<uint16_t>(detail::cv_month_table[t.month] + t.mday - 1);
+    }
     return t;
 }
 

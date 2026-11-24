@@ -67,6 +67,25 @@ file(GLOB_RECURSE SRCS src/*.cc)
 add_library(freelibcxx STATIC ${HPPS} ${SRCS})
 target_include_directories(freelibcxx PUBLIC include)
 
+add_library(freelibcxx_kernel STATIC ${HPPS} ${SRCS})
+target_include_directories(freelibcxx_kernel PUBLIC include)
+set_target_properties(freelibcxx_kernel PROPERTIES LINKER_LANGUAGE CXX)
+set_target_properties(freelibcxx_kernel PROPERTIES COMPILE_FLAGS
+    "-Wunreachable-code -pipe -std=c++23 -Wno-pedantic -fno-rtti -fno-asynchronous-unwind-tables -fno-common -fno-plt -fno-exceptions -fno-pic -Wall -ffreestanding -fno-stack-protector -fno-builtin")
+target_compile_options(freelibcxx_kernel PRIVATE
+    -mcmodel=kernel
+    -m64
+    -mno-red-zone
+    -fvisibility-inlines-hidden
+    -Wframe-larger-than=1024
+    -fno-bounds-check
+    -mno-sse
+    -mno-sse2
+    -mno-avx
+    -fno-omit-frame-pointer
+    -mno-omit-leaf-frame-pointer
+    ${NAOS_KASAN_KERNEL_INSTRUMENT_FLAGS})
+
 set_target_properties(freelibcxx PROPERTIES LINKER_LANGUAGE CXX)
 set_target_properties(freelibcxx PROPERTIES COMPILE_FLAGS 
     "-Wunreachable-code -pipe -std=c++23 -Wno-pedantic \
@@ -100,11 +119,19 @@ if (FREELIBCXX_TEST)
     add_test_execute(buddy "test/buddy.cc"  ${TEST_FLAGS} ${TEST_LIBS})
     add_test_execute(unicode "test/unicode.cc"  ${TEST_FLAGS} ${TEST_LIBS})
     add_test_execute(callback "test/callback.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(algorithm "test/algorithm.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(span "test/span.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(tuple "test/tuple.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(allocator "test/allocator.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(hash "test/hash.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(utils "test/utils.cc"  ${TEST_FLAGS} ${TEST_LIBS})
+    add_test_execute(iterator "test/iterator.cc"  ${TEST_FLAGS} ${TEST_LIBS})
     set(ALLSRC "test/vector.cc" "test/string.cc" "test/list.cc"
         "test/slist.cc" "test/circular_buffer.cc" "test/trunk_buffer.cc" 
         "test/skip_list.cc" "test/random.cc" "test/bit_set.cc" "test/hashmap.cc"
         "test/formatter.cc" "test/time.cc" "test/buddy.cc" "test/unicode.cc"
-        "test/callback.cc")
+        "test/callback.cc" "test/algorithm.cc" "test/span.cc" "test/tuple.cc"
+        "test/allocator.cc" "test/hash.cc" "test/utils.cc" "test/iterator.cc")
     
     MESSAGE("flags: ${TEST_FLAGS}")
     add_test_execute(all_in_one "${ALLSRC}" ${TEST_FLAGS} ${TEST_LIBS})

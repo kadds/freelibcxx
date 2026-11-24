@@ -13,8 +13,8 @@ namespace freelibcxx
 class Allocator
 {
   public:
-    Allocator(){};
-    virtual ~Allocator(){};
+    Allocator() {};
+    virtual ~Allocator() {};
     /// Allocate a memory address.
     /// Default is virtual address.
     ///
@@ -56,12 +56,20 @@ class Allocator
 
     template <typename T> void Delete(T *t) noexcept
     {
+        if (t == nullptr) [[unlikely]]
+        {
+            return;
+        }
         t->~T();
         deallocate(t);
     }
 
     template <typename T> void DeleteArray(size_t n, T *t) noexcept
     {
+        if (t == nullptr) [[unlikely]]
+        {
+            return;
+        }
         for (size_t i = 0; i < n; i++)
         {
             t[i].~T();
@@ -82,14 +90,19 @@ class CustomAllocator : public Allocator
   public:
     CustomAllocator(void *p, size_t s)
         : p_(p)
+        , s_(s)
     {
     }
     void *allocate(size_t size, size_t align) noexcept override
     {
-        CXXASSERT(size <= s_);
+        (void)align;
+        if (size > s_) [[unlikely]]
+        {
+            return nullptr;
+        }
         return p_;
     }
-    void deallocate(void *ptr) noexcept override {}
+    void deallocate(void *ptr) noexcept override { (void)ptr; }
 
   private:
     void *p_;

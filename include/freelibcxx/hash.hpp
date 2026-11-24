@@ -1,4 +1,5 @@
 #pragma once
+#include "freelibcxx/extern.hpp"
 #include <cstddef>
 #include <cstdint>
 namespace freelibcxx
@@ -88,12 +89,14 @@ inline uint64_t murmur_hash2_64(const void *key, size_t len, uint64_t seed)
 
     uint64_t h = seed ^ (len * m);
 
-    const uint64_t *data = (const uint64_t *)key;
-    const uint64_t *end = data + (len / 8);
+    // Read unaligned blocks through memcpy: string data has byte alignment.
+    const uint8_t *data = static_cast<const uint8_t *>(key);
+    const size_t block_count = len / 8;
 
-    while (data != end)
+    for (size_t i = 0; i < block_count; i++)
     {
-        uint64_t k = *data++;
+        uint64_t k;
+        memcpy(&k, data + i * 8, sizeof(k));
 
         k *= m;
         k ^= k >> r;
@@ -103,7 +106,7 @@ inline uint64_t murmur_hash2_64(const void *key, size_t len, uint64_t seed)
         h *= m;
     }
 
-    const unsigned char *data2 = (const unsigned char *)data;
+    const unsigned char *data2 = data + block_count * 8;
 
     switch (len & 7)
     {
@@ -146,7 +149,12 @@ inline uint64_t rotl64(uint64_t x, int8_t r) { return (x << r) | (x >> (64 - r))
 
 inline uint32_t getblock32(const uint32_t *p, int i) { return p[i]; }
 
-inline uint64_t getblock64(const uint64_t *p, int i) { return p[i]; }
+inline uint64_t getblock64(const uint64_t *p, int i)
+{
+    uint64_t value;
+    memcpy(&value, p + i, sizeof(value));
+    return value;
+}
 
 //-----------------------------------------------------------------------------
 // Finalization mix - force all bits of a hash block to avalanche
