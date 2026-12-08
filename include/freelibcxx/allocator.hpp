@@ -2,6 +2,7 @@
 #include "freelibcxx/assert.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
 
 // extern "C" [[gnu::weak]] void *aligned_alloc(size_t alignment, size_t size) noexcept;
@@ -41,6 +42,10 @@ class Allocator
     }
     template <typename T, typename... Args> T *NewArray(size_t n, Args &&...args) noexcept
     {
+        if (n == 0 || n > std::numeric_limits<size_t>::max() / sizeof(T)) [[unlikely]]
+        {
+            return nullptr;
+        }
         auto ptr = allocate(sizeof(T) * n, alignof(T));
         if (!ptr) [[unlikely]]
         {

@@ -4,10 +4,48 @@
 #include "freelibcxx/optional.hpp"
 #include "freelibcxx/string.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <cstdlib>
 #include <random>
 #include <unordered_map>
 
 using namespace freelibcxx;
+
+namespace
+{
+class bounded_allocator : public Allocator
+{
+  public:
+    explicit bounded_allocator(size_t maximum_request)
+        : maximum_request_(maximum_request)
+    {
+    }
+
+    void *allocate(size_t size, size_t) noexcept override
+    {
+        if (size > maximum_request_)
+            return nullptr;
+        largest_request_ = size > largest_request_ ? size : largest_request_;
+        if (allocations_before_failure_ == 0)
+        {
+            allocations_before_failure_ = -1;
+            return nullptr;
+        }
+        if (allocations_before_failure_ > 0)
+            allocations_before_failure_--;
+        return std::malloc(size);
+    }
+
+    void deallocate(void *pointer) noexcept override { std::free(pointer); }
+
+    void fail_after(int successful_allocations) { allocations_before_failure_ = successful_allocations; }
+    size_t largest_request() const { return largest_request_; }
+
+  private:
+    size_t maximum_request_;
+    size_t largest_request_ = 0;
+    int allocations_before_failure_ = -1;
+};
+} // namespace
 
 TEST_CASE("create hashmap", "hashmap")
 {
@@ -236,4 +274,52 @@ TEST_CASE("hashmap allocation failure is safe", "hashmap")
     REQUIRE(invalid == map.end());
     REQUIRE(!map.has(1));
     REQUIRE(!map.get(1).has_value());
+}
+
+TEST_CASE("hashmap batch capacity includes the load factor for an empty map", "hashmap")
+{
+    hash_map<unsigned long, size_t> map(&LibAllocatorV);
+    hash_map<unsigned long, size_t> small_map(&LibAllocatorV, 2);
+
+    REQUIRE(map.capacity_for_count(6) == 16);
+    REQUIRE(map.capacity_for_count(4096) == 8192);
+    REQUIRE(small_map.capacity_for_count(7) == 16);
+}
+
+TEST_CASE("hashmap segmented buckets fit the kernel allocation limit", "hashmap")
+{
+    bounded_allocator allocator(4096);
+    hash_map<unsigned long, size_t> map(&allocator);
+
+    for (size_t i = 0; i < 4096; i++)
+    {
+        const auto inserted = map.insert(static_cast<unsigned long>(i + 1), i * 3);
+        REQUIRE(inserted != map.end());
+    }
+
+    REQUIRE(map.size() == 4096);
+    REQUIRE(map.capacity() >= 4096);
+    REQUIRE(allocator.largest_request() <= 4096);
+    for (size_t i = 0; i < 4096; i++)
+        REQUIRE(map.get(static_cast<unsigned long>(i + 1)).value() == i * 3);
+}
+
+TEST_CASE("hashmap segment allocation failure preserves the old table", "hashmap")
+{
+    bounded_allocator allocator(4096);
+    hash_map<unsigned long, size_t> map(&allocator, 512);
+    for (size_t i = 0; i < 383; i++)
+        REQUIRE(map.insert(static_cast<unsigned long>(i + 1), i * 3) != map.end());
+
+    REQUIRE(map.capacity() == 512);
+    allocator.fail_after(2); // Pointer table and first new segment succeed; the second segment fails.
+    REQUIRE(map.insert(10'000UL, 30'000) == map.end());
+    REQUIRE(map.size() == 383);
+    REQUIRE(map.capacity() == 512);
+    for (size_t i = 0; i < 383; i++)
+        REQUIRE(map.get(static_cast<unsigned long>(i + 1)).value() == i * 3);
+
+    REQUIRE(map.insert(10'000UL, 30'000) != map.end());
+    REQUIRE(map.size() == 384);
+    REQUIRE(map.get(10'000UL).value() == 30'000);
 }

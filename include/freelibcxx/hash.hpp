@@ -10,6 +10,16 @@ namespace detail
 uint32_t djb_hash(const char *str);
 size_t murmur_hash2_64(const void *key, size_t len, uint64_t seed);
 void murmur_hash3_128(const void *key, const size_t len, const uint32_t seed, void *out);
+
+inline uint64_t mix_integer_hash(uint64_t value) noexcept
+{
+    value ^= value >> 30;
+    value *= 0xbf58476d1ce4e5b9ULL;
+    value ^= value >> 27;
+    value *= 0x94d049bb133111ebULL;
+    value ^= value >> 31;
+    return value;
+}
 } // namespace detail
 
 template <typename T> class hasher
@@ -19,29 +29,33 @@ template <typename T> class hasher
 
 template <> struct hasher<unsigned long>
 {
-    size_t operator()(const unsigned long &t) { return detail::murmur_hash2_64(&t, sizeof(unsigned long), 0); }
+    size_t operator()(const unsigned long &t) const
+    {
+        return static_cast<size_t>(detail::mix_integer_hash(static_cast<uint64_t>(t)));
+    }
 };
 
 template <> struct hasher<unsigned int>
 {
-    size_t operator()(const unsigned int &t)
+    size_t operator()(const unsigned int &t) const
     {
-        size_t k = t;
-        return detail::murmur_hash2_64(&k, sizeof(k), 0);
+        return static_cast<size_t>(detail::mix_integer_hash(static_cast<uint64_t>(t)));
     }
 };
 
 template <> struct hasher<long>
 {
-    size_t operator()(const long &t) { return detail::murmur_hash2_64(&t, sizeof(unsigned long), 0); }
+    size_t operator()(const long &t) const
+    {
+        return static_cast<size_t>(detail::mix_integer_hash(static_cast<uint64_t>(t)));
+    }
 };
 
 template <> struct hasher<int>
 {
-    size_t operator()(const int &t)
+    size_t operator()(const int &t) const
     {
-        size_t k = t;
-        return detail::murmur_hash2_64(&k, sizeof(k), 0);
+        return static_cast<size_t>(detail::mix_integer_hash(static_cast<uint64_t>(static_cast<int64_t>(t))));
     }
 };
 namespace detail
@@ -96,7 +110,7 @@ inline uint64_t murmur_hash2_64(const void *key, size_t len, uint64_t seed)
     for (size_t i = 0; i < block_count; i++)
     {
         uint64_t k;
-        memcpy(&k, data + i * 8, sizeof(k));
+        memory_intrinsic_copy(&k, data + i * 8, sizeof(k));
 
         k *= m;
         k ^= k >> r;
@@ -149,10 +163,10 @@ inline uint64_t rotl64(uint64_t x, int8_t r) { return (x << r) | (x >> (64 - r))
 
 inline uint32_t getblock32(const uint32_t *p, int i) { return p[i]; }
 
-inline uint64_t getblock64(const uint64_t *p, int i)
+inline uint64_t getblock64(const uint8_t *blocks, int i)
 {
     uint64_t value;
-    memcpy(&value, p + i, sizeof(value));
+    memory_intrinsic_copy(&value, blocks + static_cast<size_t>(i) * sizeof(value), sizeof(value));
     return value;
 }
 
@@ -197,12 +211,10 @@ inline void murmur_hash3_128(const void *key, const uint64_t len, const uint32_t
     //----------
     // body
 
-    const uint64_t *blocks = (const uint64_t *)(data);
-
     for (int i = 0; i < nblocks; i++)
     {
-        uint64_t k1 = getblock64(blocks, i * 2 + 0);
-        uint64_t k2 = getblock64(blocks, i * 2 + 1);
+        uint64_t k1 = getblock64(data, i * 2 + 0);
+        uint64_t k2 = getblock64(data, i * 2 + 1);
 
         k1 *= c1;
         k1 = rotl64(k1, 31);

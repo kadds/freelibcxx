@@ -153,7 +153,7 @@ template <typename CE> class base_string_view
         {
             return true;
         }
-        return memcmp(ptr_, rhs.ptr_, len_) == 0;
+        return detail::memory_intrinsic_compare(ptr_, rhs.ptr_, len_) == 0;
     }
 
     bool operator==(const char *rhs) const
@@ -167,7 +167,7 @@ template <typename CE> class base_string_view
         {
             return false;
         }
-        return memcmp(ptr_, rhs, len) == 0;
+        return detail::memory_intrinsic_compare(ptr_, rhs, len) == 0;
     }
 
     bool operator!=(const string &rhs) const { return !operator==(rhs); }
@@ -469,7 +469,7 @@ class string
         auto lhs = const_view();
         if (lhs.size() != rhs.size())
             return false;
-        return lhs.size() == 0 || memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
+        return lhs.size() == 0 || detail::memory_intrinsic_compare(lhs.data(), rhs.data(), lhs.size()) == 0;
     }
 
     bool operator!=(const string &rhs) const { return !operator==(rhs); }
@@ -979,7 +979,7 @@ inline void string::remove_n(size_t index, size_t chars)
 
     const size_t new_size = s - chars;
     char *buf = buffer_impl();
-    memmove(buf + index, buf + index + chars, new_size - index);
+    detail::memory_intrinsic_move(buf + index, buf + index + chars, new_size - index);
     set_size(new_size);
     buf[new_size] = 0;
 }
@@ -1000,7 +1000,7 @@ inline bool string::operator==(const string &rhs) const
     }
     const char *l = data();
     const char *r = rhs.data();
-    return memcmp(l, r, lc) == 0;
+    return detail::memory_intrinsic_compare(l, r, lc) == 0;
 }
 
 inline bool string::operator==(const char *rhs) const
@@ -1014,7 +1014,7 @@ inline bool string::operator==(const char *rhs) const
     {
         return true;
     }
-    return memcmp(data(), rhs, len) == 0;
+    return detail::memory_intrinsic_compare(data(), rhs, len) == 0;
 }
 
 inline void string::resize(size_t size)
@@ -1083,7 +1083,7 @@ inline void string::insert_at(size_t index, const char *buf, size_t len)
     {
         if (len <= sizeof(local))
         {
-            memcpy(local, buf, len);
+            detail::memory_intrinsic_copy(local, buf, len);
             src = local;
         }
         else
@@ -1099,7 +1099,7 @@ inline void string::insert_at(size_t index, const char *buf, size_t len)
             {
                 return;
             }
-            memcpy(allocated, buf, len);
+            detail::memory_intrinsic_copy(allocated, buf, len);
             src = allocated;
         }
     }
@@ -1114,8 +1114,8 @@ inline void string::insert_at(size_t index, const char *buf, size_t len)
     }
 
     char *b = buffer_impl();
-    memmove(b + index + len, b + index, s - index);
-    memcpy(b + index, src, len);
+    detail::memory_intrinsic_move(b + index + len, b + index, s - index);
+    detail::memory_intrinsic_copy(b + index, src, len);
     b[total_size] = 0;
     set_size(total_size);
 
@@ -1152,7 +1152,7 @@ inline bool string::ensure(size_t cap)
             return false;
         }
         const size_t old_size = stack_.size();
-        memcpy(buf, stack_.buffer(), old_size + 1);
+        detail::memory_intrinsic_copy(buf, stack_.buffer(), old_size + 1);
         heap_.set_allocator(allocator);
         heap_.set_buffer(buf);
         heap_.set_size(old_size);
@@ -1178,7 +1178,7 @@ inline bool string::ensure(size_t cap)
     const size_t old_size = heap_.size();
     if (old_size != 0)
     {
-        memcpy(buf, heap_.buffer(), old_size);
+        detail::memory_intrinsic_copy(buf, heap_.buffer(), old_size);
     }
     buf[old_size] = 0;
     if (heap_.buffer() != nullptr)
