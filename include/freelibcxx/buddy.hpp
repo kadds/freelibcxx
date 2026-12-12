@@ -66,6 +66,19 @@ class buddy
     count_t debug_free_pages();
     count_t free_pages() const { return free_pages_; }
     count_t total_pages() const { return pages_; }
+    count_t free_blocks(int order) const
+    {
+        if (order < 0 || order > max_order)
+            return 0;
+        count_t count = 0;
+        auto current = orders_[order];
+        while (current != empty_index())
+        {
+            ++count;
+            current = oper_.get_next(current);
+        }
+        return count;
+    }
 
   private:
     // Keep this trivial so the instrumented allocator returns it in registers, not through a stack temporary.
